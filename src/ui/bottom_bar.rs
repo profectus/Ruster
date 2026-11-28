@@ -267,35 +267,37 @@ impl RusterView {
     }
 }
 
-fn compute_dir_stats(dir_id: usize, all_items: &[&TransferQueueItem]) -> (u64, u64, f64, bool, bool) {
+fn compute_dir_stats_memoized<'a>(
+    dir_id: usize,
+    children_map: &std::collections::HashMap<usize, Vec<&'a TransferQueueItem>>,
+    memo: &mut std::collections::HashMap<usize, (u64, u64, f64, bool, bool)>,
+) -> (u64, u64, f64, bool, bool) {
+    if let Some(&cached) = memo.get(&dir_id) {
+        return cached;
+    }
+
     let mut transferred = 0u64;
     let mut total = 0u64;
     let mut max_speed = 0.0f64;
     let mut is_running = false;
     let mut all_completed = true;
 
-    let children: Vec<&TransferQueueItem> = all_items
-        .iter()
-        .filter(|i| i.parent_id == Some(dir_id))
-        .copied()
-        .collect();
+    let Some(children) = children_map.get(&dir_id) else {
+        let res = (0, 0, 0.0, false, false);
+        memo.insert(dir_id, res);
+        return res;
+    };
 
     if children.is_empty() {
-        if let Some(item) = all_items.iter().find(|i| i.id == dir_id) {
-            return (
-                item.transferred_bytes,
-                item.size_bytes,
-                item.speed_mbps,
-                item.status == TransferStatus::Transferring,
-                item.status == TransferStatus::Completed,
-            );
-        }
-        return (0, 0, 0.0, false, false);
+        let res = (0, 0, 0.0, false, false);
+        memo.insert(dir_id, res);
+        return res;
     }
 
     for child in children {
         if child.is_dir {
-            let (c_trans, c_tot, c_spd, c_run, c_comp) = compute_dir_stats(child.id, all_items);
+            let (c_trans, c_tot, c_spd, c_run, c_comp) =
+                compute_dir_stats_memoized(child.id, children_map, memo);
             transferred += c_trans;
             total += c_tot;
             if c_spd > max_speed {
@@ -322,7 +324,9 @@ fn compute_dir_stats(dir_id: usize, all_items: &[&TransferQueueItem]) -> (u64, u
         }
     }
 
-    (transferred, total, max_speed, is_running, all_completed)
+    let res = (transferred, total, max_speed, is_running, all_completed);
+    memo.insert(dir_id, res);
+    res
 }
 
 fn render_progress_bar_cell(
@@ -394,10 +398,11 @@ fn render_progress_bar_cell(
 }
 
 impl RusterView {
-    fn render_queue_item_tree(
+    fn render_queue_item_tree<'a>(
         &self,
-        item: &TransferQueueItem,
-        all_items: &[&TransferQueueItem],
+        item: &'a TransferQueueItem,
+        children_map: &std::collections::HashMap<usize, Vec<&'a TransferQueueItem>>,
+        stats_memo: &mut std::collections::HashMap<usize, (u64, u64, f64, bool, bool)>,
         depth: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -407,15 +412,14 @@ impl RusterView {
         let is_dir = item.is_dir;
         let is_expanded = self.expanded_folders.contains(&item_id);
 
-        let children: Vec<&TransferQueueItem> = all_items
-            .iter()
-            .filter(|i| i.parent_id == Some(item_id))
-            .copied()
-            .collect();
+        let children: &[&TransferQueueItem] = children_map
+            .get(&item_id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
         let has_children = !children.is_empty();
 
         let (transferred, total, max_speed, is_running, is_completed) = if is_dir || has_children {
-            compute_dir_stats(item_id, all_items)
+            compute_dir_stats_memoized(item_id, children_map, stats_memo)
         } else {
             (
                 item.transferred_bytes,
@@ -436,18 +440,24 @@ impl RusterView {
             0.0
         };
 
+        let is_batch_scanning = self.batch_scan_state.get(&item.batch_id).map(|s| s.is_scanning).unwrap_or(false);
+
         let speed_str = if max_speed > 0.05 {
             format!("{:.1} MB/s", max_speed)
         } else if is_completed {
             "Hotovo".to_string()
         } else if is_failed {
             "Chyba".to_string()
+        } else if is_dir && total == 0 && is_batch_scanning {
+            "Skenuji...".to_string()
         } else {
             "Čeká...".to_string()
         };
 
         let progress_text = if total > 0 {
             format!("{:.0}% • {}/{}", pct, format_bytes(transferred), format_bytes(total))
+        } else if is_dir && is_batch_scanning {
+            "Skenuji...".to_string()
         } else {
             format!("{:.0}%", pct)
         };
@@ -549,14 +559,40 @@ impl RusterView {
                     ),
             )
             .when(is_expanded && (is_dir || has_children), |el| {
+                let mut child_elements = Vec::new();
+                let mut shown = 0usize;
+                let mut hidden = 0usize;
+                for &child in children {
+                    if child.status == TransferStatus::Completed {
+                        continue;
+                    }
+                    if shown < 250 {
+                        child_elements.push(
+                            self.render_queue_item_tree(child, children_map, stats_memo, depth + 1, cx)
+                                .into_any_element(),
+                        );
+                        shown += 1;
+                    } else {
+                        hidden += 1;
+                    }
+                }
+                if hidden > 0 {
+                    child_elements.push(
+                        div()
+                            .pl(px(((depth + 1) * 14 + 20) as f32))
+                            .py_0p5()
+                            .text_xs()
+                            .text_color(theme.text_muted())
+                            .child(format!("... a dalších {} položek", hidden))
+                            .into_any_element(),
+                    );
+                }
                 el.child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_0p5()
-                        .children(children.into_iter().map(|child| {
-                            self.render_queue_item_tree(child, all_items, depth + 1, cx)
-                        })),
+                        .children(child_elements),
                 )
             })
     }
@@ -603,15 +639,21 @@ impl RusterView {
                 let is_multi = total_items_count > 1 || root_items.iter().any(|i| i.is_dir);
                 let is_expanded = self.expanded_batches.contains(&bid);
 
+                let scan_state = self.batch_scan_state.get(&bid).filter(|s| s.is_scanning);
+                let is_scanning = scan_state.is_some();
+
                 let total_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.size_bytes).sum();
                 let transferred_bytes: u64 = items.iter().filter(|i| !i.is_dir).map(|i| i.transferred_bytes).sum();
                 let completed_count = items.iter().filter(|i| !i.is_dir && i.status == TransferStatus::Completed).count();
-                let total_file_count = items.iter().filter(|i| !i.is_dir).count().max(1);
+                let actual_file_count = items.iter().filter(|i| !i.is_dir).count();
+                let total_file_count = actual_file_count.max(1);
 
                 let active_items: Vec<&TransferQueueItem> = items.iter().copied().filter(|i| i.status == TransferStatus::Transferring && !i.is_dir).collect();
                 let active_speed: f64 = active_items.iter().map(|i| i.speed_mbps).sum();
                 let batch_pct = if total_bytes > 0 {
                     ((transferred_bytes as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
+                } else if is_scanning {
+                    0.0
                 } else {
                     ((completed_count as f64 / total_file_count as f64) * 100.0).clamp(0.0, 100.0) as f32
                 };
@@ -625,12 +667,44 @@ impl RusterView {
                     TransferDirection::Upload => 0x2563eb,
                 };
 
-                let title_text = match direction {
-                    TransferDirection::Download => format!("Stahování ({} položek)", total_items_count),
-                    TransferDirection::Upload => format!("Nahrávání ({} položek)", total_items_count),
+                let dir_verb = match direction {
+                    TransferDirection::Download => "Stahování",
+                    TransferDirection::Upload => "Nahrávání",
                 };
 
-                let active_subtitle = if active_items.len() > 1 {
+                let title_text = if is_scanning {
+                    if actual_file_count > 0 {
+                        format!("{} ({} souborů...)", dir_verb, actual_file_count)
+                    } else {
+                        format!("{} (skenuji složky...)", dir_verb)
+                    }
+                } else if actual_file_count > 0 {
+                    format!("{} ({} souborů)", dir_verb, actual_file_count)
+                } else {
+                    format!("{} ({} položek)", dir_verb, total_items_count)
+                };
+
+                let short_scan_path = scan_state.map(|s| {
+                    let p = s.current_path.trim_end_matches('/');
+                    let parts: Vec<&str> = p.split('/').filter(|part| !part.is_empty()).collect();
+                    if parts.len() > 2 {
+                        format!("…/{}", parts[parts.len() - 2..].join("/"))
+                    } else if p.is_empty() {
+                        "/".to_string()
+                    } else {
+                        p.to_string()
+                    }
+                });
+
+                let active_subtitle = if let Some(scan_path) = short_scan_path {
+                    if active_items.len() > 1 {
+                        Some(format!("- {} paralelně • skenuji: {}", active_items.len(), scan_path))
+                    } else if let Some(first) = active_items.first() {
+                        Some(format!("- {} • skenuji: {}", first.filename, scan_path))
+                    } else {
+                        Some(format!("- Skenuji: {}", scan_path))
+                    }
+                } else if active_items.len() > 1 {
                     Some(format!("- {} paralelně", active_items.len()))
                 } else if let Some(first) = active_items.first() {
                     Some(format!("- {}", first.filename))
@@ -640,17 +714,25 @@ impl RusterView {
 
                 let speed_str = if active_speed > 0.05 {
                     format!("{:.1} MB/s", active_speed)
+                } else if is_scanning {
+                    "Skenuji...".to_string()
                 } else {
                     "Čeká...".to_string()
                 };
 
-                let batch_progress_text = if total_bytes > 0 {
+                let batch_progress_text = if let Some(scan) = scan_state {
+                    if total_bytes > 0 {
+                        format!("Skenuji... • {} / {}+", format_bytes(transferred_bytes), format_bytes(total_bytes))
+                    } else {
+                        format!("Skenuji... • {} složek, {} souborů", scan.dirs_scanned, scan.files_found)
+                    }
+                } else if total_bytes > 0 {
                     format!("{:.0}% • {} / {}", batch_pct, format_bytes(transferred_bytes), format_bytes(total_bytes))
                 } else {
                     format!("{:.0}% • {}/{}", batch_pct, completed_count, total_file_count)
                 };
 
-                let is_batch_active = items.iter().any(|i| i.status == TransferStatus::Transferring || i.status == TransferStatus::Queued);
+                let is_batch_active = is_scanning || items.iter().any(|i| i.status == TransferStatus::Transferring || i.status == TransferStatus::Queued);
 
                 div()
                     .flex()
@@ -743,14 +825,46 @@ impl RusterView {
                             ),
                     )
                     .when(is_expanded, |el| {
+                        let mut children_map: std::collections::HashMap<usize, Vec<&TransferQueueItem>> =
+                            std::collections::HashMap::new();
+                        for &it in &items {
+                            if let Some(pid) = it.parent_id {
+                                children_map.entry(pid).or_default().push(it);
+                            }
+                        }
+                        let mut stats_memo: std::collections::HashMap<usize, (u64, u64, f64, bool, bool)> =
+                            std::collections::HashMap::new();
+                        let mut root_elements = Vec::new();
+                        let mut shown = 0usize;
+                        let mut hidden = 0usize;
+                        for root_item in root_items.into_iter().filter(|i| i.status != TransferStatus::Completed) {
+                            if shown < 250 {
+                                root_elements.push(
+                                    self.render_queue_item_tree(root_item, &children_map, &mut stats_memo, 1, cx)
+                                        .into_any_element(),
+                                );
+                                shown += 1;
+                            } else {
+                                hidden += 1;
+                            }
+                        }
+                        if hidden > 0 {
+                            root_elements.push(
+                                div()
+                                    .pl(px(34.0))
+                                    .py_0p5()
+                                    .text_xs()
+                                    .text_color(theme.text_muted())
+                                    .child(format!("... a dalších {} položek", hidden))
+                                    .into_any_element(),
+                            );
+                        }
                         el.child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_0p5()
-                                .children(root_items.into_iter().filter(|i| i.status != TransferStatus::Completed).map(|root_item| {
-                                    self.render_queue_item_tree(root_item, &items, 1, cx)
-                                })),
+                                .children(root_elements),
                         )
                     })
             }))

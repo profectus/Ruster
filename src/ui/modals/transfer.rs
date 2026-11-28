@@ -400,7 +400,7 @@ impl RusterView {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(theme.text_primary())
                                             .whitespace_normal()
-                                            .child(format!("Soubor: {}", prompt.filename)),
+                                            .child(format!("{}: {}", t.label_file(), prompt.filename)),
                                     ),
                             )
                             .when(!prompt.source.is_empty(), |el| {
@@ -411,7 +411,7 @@ impl RusterView {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
-                                        .child(format!("Zdroj: {}", prompt.source)),
+                                        .child(format!("{}: {}", t.label_source(), prompt.source)),
                                 )
                             })
                             .when(!prompt.target.is_empty(), |el| {
@@ -422,7 +422,7 @@ impl RusterView {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
-                                        .child(format!("Cíl: {}", prompt.target)),
+                                        .child(format!("{}: {}", t.label_target(), prompt.target)),
                                 )
                             })
                             .child(
@@ -432,7 +432,7 @@ impl RusterView {
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(if is_dark { rgb(0xfca5a5) } else { rgb(0xb91c1c) })
                                     .whitespace_normal()
-                                    .child(format!("Chyba: {}", prompt.error)),
+                                    .child(format!("{}: {}", t.label_error(), prompt.error)),
                             ),
                     )
                     // Question text
@@ -543,6 +543,347 @@ impl RusterView {
                                             )
                                             .child(t.btn_retry()),
                                     ),
+                            ),
+                    ),
+            )
+    }
+
+    pub fn render_transfer_overwrite_modal(
+        &self,
+        prompt: crate::model::TransferOverwritePromptState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.i18n();
+        let theme = self.theme();
+        let is_dark = theme.is_dark();
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(theme.modal_backdrop())
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .on_mouse_down(MouseButton::Right, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(
+                div()
+                    .w(px(540.0))
+                    .rounded(px(10.0))
+                    .bg(theme.modal_bg())
+                    .border_1()
+                    .border_color(theme.border_strong())
+                    .shadow_lg()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    // Header
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(render_icon("icons/alert-circle.svg", 20.0, 0xf59e0b))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_primary())
+                                    .child(t.modal_overwrite_title()),
+                            ),
+                    )
+                    // File comparison box
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .p_3()
+                            .rounded(px(6.0))
+                            .bg(theme.modal_card_bg())
+                            .border_1()
+                            .border_color(theme.border())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_primary())
+                                    .whitespace_normal()
+                                    .child(format!("{}: {}", t.label_file(), prompt.filename)),
+                            )
+                            .when(!prompt.source.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_secondary())
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(format!(
+                                            "{}: {} ({})",
+                                            t.label_source(),
+                                            prompt.source,
+                                            format_bytes(prompt.remote_size)
+                                        )),
+                                )
+                            })
+                            .when(!prompt.target.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_secondary())
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(format!(
+                                            "{}: {} ({})",
+                                            t.label_target(),
+                                            prompt.target,
+                                            format_bytes(prompt.local_size)
+                                        )),
+                                )
+                            }),
+                    )
+                    // Question text
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_secondary())
+                            .child(t.modal_overwrite_question()),
+                    )
+                    // Action buttons
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .id("btn-overwrite-cancel")
+                                    .cursor_pointer()
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded(px(5.0))
+                                    .bg(if is_dark { rgb(0x451a1a) } else { rgb(0xfee2e2) })
+                                    .border_1()
+                                    .border_color(if is_dark { rgb(0x7f1d1d) } else { rgb(0xfca5a5) })
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(if is_dark { rgb(0xfca5a5) } else { rgb(0xb91c1c) })
+                                    .hover(|s| s.bg(if is_dark { rgb(0x5a2323) } else { rgb(0xfecaca) }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.handle_transfer_overwrite_action(crate::model::OverwriteAction::Cancel, cx);
+                                        }),
+                                    )
+                                    .child(t.btn_abort_transfer()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .id("btn-overwrite-skip-all")
+                                            .cursor_pointer()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.0))
+                                            .bg(theme.button_bg())
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.text_secondary())
+                                            .hover(|s| s.bg(theme.button_hover_bg()))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.handle_transfer_overwrite_action(crate::model::OverwriteAction::SkipAll, cx);
+                                                }),
+                                            )
+                                            .child(t.btn_skip_all()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-overwrite-skip")
+                                            .cursor_pointer()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.0))
+                                            .bg(theme.button_bg())
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.text_primary())
+                                            .hover(|s| s.bg(theme.button_hover_bg()))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.handle_transfer_overwrite_action(crate::model::OverwriteAction::Skip, cx);
+                                                }),
+                                            )
+                                            .child(t.btn_skip()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-overwrite-all")
+                                            .cursor_pointer()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(5.0))
+                                            .bg(theme.button_bg())
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.text_primary())
+                                            .hover(|s| s.bg(theme.button_hover_bg()))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.handle_transfer_overwrite_action(crate::model::OverwriteAction::OverwriteAll, cx);
+                                                }),
+                                            )
+                                            .child(t.btn_overwrite_all()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-overwrite-one")
+                                            .cursor_pointer()
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded(px(5.0))
+                                            .bg(rgb(0x2563eb))
+                                            .hover(|s| s.bg(rgb(0x1d4ed8)))
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0xffffff))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.handle_transfer_overwrite_action(crate::model::OverwriteAction::Overwrite, cx);
+                                                }),
+                                            )
+                                            .child(t.btn_overwrite()),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    pub fn render_disconnect_confirm_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.i18n();
+        let theme = self.theme();
+        let is_dark = theme.is_dark();
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(theme.modal_backdrop())
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .on_mouse_down(MouseButton::Right, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(
+                div()
+                    .w(px(440.0))
+                    .rounded(px(10.0))
+                    .bg(theme.modal_bg())
+                    .border_1()
+                    .border_color(theme.border_strong())
+                    .shadow_lg()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(render_icon("icons/alert-circle.svg", 20.0, 0xf59e0b))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_primary())
+                                    .child(t.modal_disconnect_title()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_secondary())
+                            .whitespace_normal()
+                            .child(t.modal_disconnect_message()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .id("btn-disconnect-stay")
+                                    .cursor_pointer()
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded(px(5.0))
+                                    .bg(theme.button_bg())
+                                    .border_1()
+                                    .border_color(theme.border())
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text_primary())
+                                    .hover(|s| s.bg(theme.button_hover_bg()))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.active_modal = ActiveModal::None;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(t.btn_stay_connected()),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-disconnect-abort")
+                                    .cursor_pointer()
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded(px(5.0))
+                                    .bg(if is_dark { rgb(0x991b1b) } else { rgb(0xdc2626) })
+                                    .hover(|s| s.bg(if is_dark { rgb(0x7f1d1d) } else { rgb(0xb91c1c) }))
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xffffff))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.active_modal = ActiveModal::None;
+                                            this.perform_disconnect_active_session(cx);
+                                        }),
+                                    )
+                                    .child(t.btn_disconnect_abort()),
                             ),
                     ),
             )

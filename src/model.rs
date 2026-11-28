@@ -699,6 +699,15 @@ impl TransferQueueItem {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct BatchScanState {
+    pub is_scanning: bool,
+    pub current_path: String,
+    pub dirs_scanned: usize,
+    pub files_found: usize,
+    pub bytes_found: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct ActiveTransferState {
     pub direction: TransferDirection,
@@ -713,6 +722,7 @@ pub struct ActiveTransferState {
     pub total_bytes: u64,
     pub speed_mbps: f64,
     pub eta_seconds: Option<u64>,
+    pub is_scanning: bool,
     pub is_completed: bool,
     pub error_message: Option<String>,
 }
@@ -761,6 +771,8 @@ pub enum ActiveModal {
     Extract,
     TransferProgress,
     TransferError,
+    TransferOverwrite,
+    DisconnectConfirm,
     Settings,
     Update,
     MultiRename,
@@ -787,6 +799,26 @@ pub struct TransferErrorPromptState {
     pub target: String,
     pub error: String,
     pub resp_tx: std::sync::mpsc::Sender<TransferErrorAction>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OverwriteAction {
+    Overwrite,
+    OverwriteAll,
+    Skip,
+    SkipAll,
+    Cancel,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransferOverwritePromptState {
+    pub queue_id: usize,
+    pub filename: String,
+    pub source: String,
+    pub target: String,
+    pub remote_size: u64,
+    pub local_size: u64,
+    pub resp_tx: std::sync::mpsc::Sender<OverwriteAction>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

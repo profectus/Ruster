@@ -1045,32 +1045,47 @@ where
             let encoded_path = percent_encode_path(&clean_path);
             let url = format!("{}://{}:{}{}", scheme, final_host, final_port, encoded_path);
 
-            match run_curl_download(&url, &mut on_progress, &mut on_log) {
-                Ok(()) => Ok(()),
-                Err((status, last_server_error)) => {
-                    let code = status.code().unwrap_or(-1);
-                    // If file not found (code 78) and path contains non-ASCII characters,
-                    // automatically retry using Windows-1250 (CP1250) byte encoding.
-                    if code == 78 && clean_path.chars().any(|c| (c as u32) >= 0x80) {
-                        on_log(
-                            crate::model::ServerLogKind::Status,
-                            "Soubor nebyl nalezen v UTF-8 kódování, automaticky opakuji stažení s kódováním Windows-1250 (CP1250)...".to_string(),
-                        );
-                        let cp1250_path = percent_encode_path_cp1250(&clean_path);
-                        let url_cp1250 = format!("{}://{}:{}{}", scheme, final_host, final_port, cp1250_path);
-                        if let Ok(()) = run_curl_download(&url_cp1250, &mut on_progress, &mut on_log) {
-                            return Ok(());
+            let mut attempt = 0u8;
+            loop {
+                attempt += 1;
+                match run_curl_download(&url, &mut on_progress, &mut on_log) {
+                    Ok(()) => return Ok(()),
+                    Err((status, last_server_error)) => {
+                        let code = status.code().unwrap_or(-1);
+                        // Automatically retry transient network/timeout errors (28 = timeout, 7 = connect fail, 18 = partial, 56 = recv fail)
+                        if matches!(code, 28 | 7 | 18 | 56) && attempt < 3 {
+                            on_log(
+                                crate::model::ServerLogKind::Status,
+                                format!("Přenos vypršel nebo selhal (kód {}), opakuji pokus {}/3...", code, attempt + 1),
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(600 * attempt as u64));
+                            continue;
                         }
-                    }
+                        // If file not found (code 78) and path contains non-ASCII characters,
+                        // automatically retry using Windows-1250 (CP1250) byte encoding.
+                        if code == 78 && clean_path.chars().any(|c| (c as u32) >= 0x80) {
+                            on_log(
+                                crate::model::ServerLogKind::Status,
+                                "Soubor nebyl nalezen v UTF-8 kódování, automaticky opakuji stažení s kódováním Windows-1250 (CP1250)...".to_string(),
+                            );
+                            let cp1250_path = percent_encode_path_cp1250(&clean_path);
+                            let url_cp1250 = format!("{}://{}:{}{}", scheme, final_host, final_port, cp1250_path);
+                            if let Ok(()) = run_curl_download(&url_cp1250, &mut on_progress, &mut on_log) {
+                                return Ok(());
+                            }
+                        }
 
-                    let detail = if let Some(err) = &last_server_error {
-                        format!(" ({})", err)
-                    } else if code == 78 {
-                        " (soubor nebyl na serveru nalezen nebo server odmítl přístup k názvu)".to_string()
-                    } else {
-                        String::new()
-                    };
-                    Err(format!("Curl download selhal s kódem {}{}", status, detail))
+                        let detail = if let Some(err) = &last_server_error {
+                            format!(" ({})", err)
+                        } else if code == 78 {
+                            " (soubor nebyl na serveru nalezen nebo server odmítl přístup k názvu)".to_string()
+                        } else if code == 28 {
+                            " (vypršel časový limit spojení / přenosu)".to_string()
+                        } else {
+                            String::new()
+                        };
+                        return Err(format!("Curl download selhal s kódem {}{}", status, detail));
+                    }
                 }
             }
         }

@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.15] - 2026-11-28
+
+### Added
+- **Disconnect Confirmation During Active Transfers**:
+  - Prompting for confirmation (`ActiveModal::DisconnectConfirm`) when clicking Disconnect while a transfer is in progress, and aborting active transfers upon confirmation.
+- **File Overwrite / Skip Prompt**:
+  - Added `ActiveModal::TransferOverwrite` when downloading files from FTP/SFTP to a local path that already exists, with **Overwrite**, **Overwrite All**, **Skip**, **Skip All**, and **Cancel Transfer** options.
+
+### Changed
+- **Concurrent Directory Scanning & Immediate Transfer Start**:
+  - Replaced sequential pre-transfer directory scanning with a shared worker pool (`ScanRemoteDir` / `ScanLocalDir` + `TransferFile`), starting file transfers as soon as the first files are discovered while streaming live scan progress (`BatchScanState`) to the queue panel.
+- **Single-Level Queue Expansion & UI Performance**:
+  - Stopped auto-expanding all discovered folders in the transfer queue so expanding shows only one level at a time.
+  - Batched UI progress updates, memoized directory stats (`compute_dir_stats_memoized`), and optimized parent completion checks to $O(N)$ to eliminate UI stutter on large queues.
+- **Transient FTP Timeout Retries & Localized Error Modal**:
+  - Added automatic retries (up to 3 attempts) for transient curl download errors (`28`, `7`, `18`, `56`) and localized file/source/target/error labels in `render_transfer_error_modal`.
+
 ## [0.4.14] - 2026-11-20
 
 ### Added

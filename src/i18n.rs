@@ -1126,6 +1126,66 @@ impl I18n {
         }
     }
 
+    pub fn label_file(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "File",
+            Locale::Cs => "Soubor",
+            Locale::De => "Datei",
+            Locale::Es => "Archivo",
+            Locale::Fr => "Fichier",
+            Locale::It => "File",
+            Locale::Pl => "Plik",
+            Locale::Pt => "Arquivo",
+            Locale::Zh => "文件",
+            Locale::Ja => "ファイル",
+        }
+    }
+
+    pub fn label_source(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Source",
+            Locale::Cs => "Zdroj",
+            Locale::De => "Quelle",
+            Locale::Es => "Origen",
+            Locale::Fr => "Source",
+            Locale::It => "Origine",
+            Locale::Pl => "Źródło",
+            Locale::Pt => "Origem",
+            Locale::Zh => "源",
+            Locale::Ja => "ソース",
+        }
+    }
+
+    pub fn label_target(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Target",
+            Locale::Cs => "Cíl",
+            Locale::De => "Ziel",
+            Locale::Es => "Destino",
+            Locale::Fr => "Cible",
+            Locale::It => "Destinazione",
+            Locale::Pl => "Cel",
+            Locale::Pt => "Destino",
+            Locale::Zh => "目标",
+            Locale::Ja => "ターゲット",
+        }
+    }
+
+    pub fn label_error(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Error",
+            Locale::Cs => "Chyba",
+            Locale::De => "Fehler",
+            Locale::Es => "Error",
+            Locale::Fr => "Erreur",
+            Locale::It => "Errore",
+            Locale::Pl => "Błąd",
+            Locale::Pt => "Erro",
+            Locale::Zh => "错误",
+            Locale::Ja => "エラー",
+        }
+    }
+
     pub fn btn_retry(&self) -> &'static str {
         match self.locale {
             Locale::En => "Retry",
@@ -1183,6 +1243,126 @@ impl I18n {
             Locale::Pt => "Cancelar transferência",
             Locale::Zh => "取消传输",
             Locale::Ja => "転送を中止",
+        }
+    }
+
+    pub fn modal_disconnect_title(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Disconnect Session?",
+            Locale::Cs => "Odpojit relaci?",
+            Locale::De => "Sitzung trennen?",
+            Locale::Es => "¿Desconectar sesión?",
+            Locale::Fr => "Déconnecter la session ?",
+            Locale::It => "Disconnettere la sessione?",
+            Locale::Pl => "Rozłączyć sesję?",
+            Locale::Pt => "Desconectar sessão?",
+            Locale::Zh => "断开会话？",
+            Locale::Ja => "セッションを切断しますか？",
+        }
+    }
+
+    pub fn modal_disconnect_message(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "A file transfer is still in progress. Disconnecting will abort the active transfer. Do you really want to disconnect?",
+            Locale::Cs => "Stále probíhá přenos souborů. Odpojením se probíhající přenos přeruší. Opravdu se chcete odpojit?",
+            Locale::De => "Eine Dateiübertragung läuft noch. Durch das Trennen wird die aktive Übertragung abgebrochen. Möchten Sie wirklich trennen?",
+            Locale::Es => "Aún hay una transferencia en curso. Al desconectar se cancelará la transferencia activa. ¿Realmente desea desconectar?",
+            Locale::Fr => "Un transfert de fichiers est toujours en cours. La déconnexion interrompra le transfert actif. Voulez-vous vraiment vous déconnecter ?",
+            Locale::It => "Un trasferimento di file è ancora in corso. La disconnessione interromperà il trasferimento attivo. Vuoi davvero disconnetterti?",
+            Locale::Pl => "Transfer plików nadal trwa. Rozłączenie przerwie aktywny transfer. Czy na pewno chcesz się rozłączyć?",
+            Locale::Pt => "Uma transferência de arquivos ainda está em andamento. Desconectar irá abortar a transferência ativa. Deseja realmente desconectar?",
+            Locale::Zh => "文件传输仍在进行中。断开连接将中止当前传输。确定要断开连接吗？",
+            Locale::Ja => "ファイル転送が進行中です。切断すると現在の転送が中止されます。本当に切断しますか？",
+        }
+    }
+
+    pub fn btn_stay_connected(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Stay Connected",
+            Locale::Cs => "Zůstat připojen",
+            Locale::De => "Verbunden bleiben",
+            Locale::Es => "Seguir conectado",
+            Locale::Fr => "Rester connecté",
+            Locale::It => "Rimani connesso",
+            Locale::Pl => "Pozostań połączony",
+            Locale::Pt => "Permanecer conectado",
+            Locale::Zh => "保持连接",
+            Locale::Ja => "接続を維持",
+        }
+    }
+
+    pub fn btn_disconnect_abort(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Disconnect & Abort",
+            Locale::Cs => "Odpojit a přerušit",
+            Locale::De => "Trennen & Abbrechen",
+            Locale::Es => "Desconectar y abortar",
+            Locale::Fr => "Déconnecter et annuler",
+            Locale::It => "Disconnetti e interrompi",
+            Locale::Pl => "Rozłącz i przerwij",
+            Locale::Pt => "Desconectar e abortar",
+            Locale::Zh => "断开并中止",
+            Locale::Ja => "切断して中止",
+        }
+    }
+
+    pub fn modal_overwrite_title(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "File Already Exists",
+            Locale::Cs => "Soubor již existuje",
+            Locale::De => "Datei existiert bereits",
+            Locale::Es => "El archivo ya existe",
+            Locale::Fr => "Le fichier existe déjà",
+            Locale::It => "Il file esiste già",
+            Locale::Pl => "Plik już istnieje",
+            Locale::Pt => "O arquivo já existe",
+            Locale::Zh => "文件已存在",
+            Locale::Ja => "ファイルは既に存在します",
+        }
+    }
+
+    pub fn modal_overwrite_question(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "The target file already exists. What would you like to do?",
+            Locale::Cs => "Cílový soubor již existuje. Co chcete udělat?",
+            Locale::De => "Die Zieldatei existiert bereits. Was möchten Sie tun?",
+            Locale::Es => "El archivo de destino ya existe. ¿Qué desea hacer?",
+            Locale::Fr => "Le fichier cible existe déjà. Que souhaitez-vous faire ?",
+            Locale::It => "Il file di destinazione esiste già. Cosa vuoi fare?",
+            Locale::Pl => "Plik docelowy już istnieje. Co chcesz zrobić?",
+            Locale::Pt => "O arquivo de destino já existe. O que você deseja fazer?",
+            Locale::Zh => "目标文件已存在。您想如何处理？",
+            Locale::Ja => "保存先のファイルは既に存在します。どうしますか？",
+        }
+    }
+
+    pub fn btn_overwrite(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Overwrite",
+            Locale::Cs => "Přepsat",
+            Locale::De => "Überschreiben",
+            Locale::Es => "Sobrescribir",
+            Locale::Fr => "Écraser",
+            Locale::It => "Sovrascrivi",
+            Locale::Pl => "Nadpisz",
+            Locale::Pt => "Sobrescrever",
+            Locale::Zh => "覆盖",
+            Locale::Ja => "上書き",
+        }
+    }
+
+    pub fn btn_overwrite_all(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Overwrite All",
+            Locale::Cs => "Přepsat vše",
+            Locale::De => "Alle überschreiben",
+            Locale::Es => "Sobrescribir todo",
+            Locale::Fr => "Tout écraser",
+            Locale::It => "Sovrascrivi tutto",
+            Locale::Pl => "Nadpisz wszystko",
+            Locale::Pt => "Sobrescrever tudo",
+            Locale::Zh => "全部覆盖",
+            Locale::Ja => "すべて上書き",
         }
     }
 

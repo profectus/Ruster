@@ -16,10 +16,10 @@ use crate::model::{
     apply_local_chmod, build_local_tree, calculate_local_dir_size, copy_local_item_with_progress,
     create_local_folder, default_saved_sites, delete_local_item, is_editable_file,
     move_local_item_with_progress, read_local_directory, rename_local_item, sort_entries,
-    ActiveModal, ActivePane, ActiveTransferState, BottomPanelTab, DateFormat, FileEntry, PaneFlash, Protocol,
+    ActiveModal, ActivePane, ActiveTransferState, BatchScanState, BottomPanelTab, DateFormat, FileEntry, OverwriteAction, PaneFlash, Protocol,
     RemoteSession, SavedSiteProfile, ServerLogEntry, ServerLogKind, SiteEditField, SortColumn,
     SyncAction, SyncItem, SyncState,
-    TransferDirection, TransferErrorAction, TransferErrorPromptState, TransferQueueItem, TransferStatus, TreeNode, WatchedRemoteFile,
+    TransferDirection, TransferErrorAction, TransferErrorPromptState, TransferOverwritePromptState, TransferQueueItem, TransferStatus, TreeNode, WatchedRemoteFile,
 };
 use crate::network::{
     calculate_remote_dir_size,
@@ -159,6 +159,7 @@ pub struct RusterView {
     pub(crate) remote_sort_asc: bool,
 
     pub(crate) transfer_queue: Vec<TransferQueueItem>,
+    pub(crate) batch_scan_state: std::collections::HashMap<usize, BatchScanState>,
     pub(crate) max_concurrent_transfers: usize,
     pub(crate) next_transfer_id: usize,
     pub(crate) next_batch_id: usize,
@@ -205,6 +206,7 @@ pub struct RusterView {
     pub(crate) bottom_tab: BottomPanelTab,
     pub(crate) show_transfer_log: bool,
     pub(crate) transfer_error_prompt: Option<TransferErrorPromptState>,
+    pub(crate) transfer_overwrite_prompt: Option<TransferOverwritePromptState>,
 
     pub(crate) chmod_mode: u32,
     pub(crate) chmod_recursive: bool,
@@ -365,8 +367,25 @@ enum TransferProgressUpdate {
         error: String,
         resp_tx: std::sync::mpsc::Sender<TransferErrorAction>,
     },
+    PromptOverwrite {
+        queue_id: usize,
+        filename: String,
+        src: String,
+        target: String,
+        remote_size: u64,
+        local_size: u64,
+        resp_tx: std::sync::mpsc::Sender<OverwriteAction>,
+    },
     DiscoveredItems {
         items: Vec<TransferQueueItem>,
+    },
+    ScanProgress {
+        batch_id: usize,
+        is_scanning: bool,
+        current_path: String,
+        dirs_scanned: usize,
+        files_found: usize,
+        bytes_found: u64,
     },
     Log {
         kind: ServerLogKind,
@@ -377,163 +396,32 @@ enum TransferProgressUpdate {
 
 fn check_and_mark_completed_parents(queue: &mut [TransferQueueItem]) {
     for _ in 0..10 {
-        let mut changed = false;
-        for i in 0..queue.len() {
-            if queue[i].is_dir && queue[i].status != TransferStatus::Completed {
-                let dir_id = queue[i].id;
-                let mut child_count = 0;
-                let mut completed_count = 0;
-                let mut total_bytes = 0u64;
-                for c in queue.iter() {
-                    if c.parent_id == Some(dir_id) {
-                        child_count += 1;
-                        if c.status == TransferStatus::Completed {
-                            completed_count += 1;
-                        }
-                        total_bytes += c.size_bytes;
-                    }
+        let mut stats: std::collections::HashMap<usize, (usize, usize, u64)> = std::collections::HashMap::new();
+        for c in queue.iter() {
+            if let Some(pid) = c.parent_id {
+                let entry = stats.entry(pid).or_insert((0, 0, 0));
+                entry.0 += 1;
+                if c.status == TransferStatus::Completed {
+                    entry.1 += 1;
                 }
-                if child_count > 0 && child_count == completed_count {
-                    queue[i].status = TransferStatus::Completed;
-                    queue[i].size_bytes = total_bytes;
-                    queue[i].transferred_bytes = total_bytes;
-                    changed = true;
+                entry.2 += c.size_bytes;
+            }
+        }
+        let mut changed = false;
+        for item in queue.iter_mut() {
+            if item.is_dir && item.status != TransferStatus::Completed {
+                if let Some(&(child_count, completed_count, total_bytes)) = stats.get(&item.id) {
+                    if child_count > 0 && child_count == completed_count {
+                        item.status = TransferStatus::Completed;
+                        item.size_bytes = total_bytes;
+                        item.transferred_bytes = total_bytes;
+                        changed = true;
+                    }
                 }
             }
         }
         if !changed {
             break;
-        }
-    }
-}
-
-
-fn scan_local_folder_for_queue(
-    src_dir: &std::path::Path,
-    dest_prefix: &str,
-    batch_id: usize,
-    parent_id: usize,
-    direction: TransferDirection,
-    protocol: Protocol,
-    next_id: &mut usize,
-    queue: &mut Vec<TransferQueueItem>,
-) {
-    if let Ok(entries) = std::fs::read_dir(src_dir) {
-        for entry_res in entries.flatten() {
-            let child_path = entry_res.path();
-            let name = entry_res.file_name().to_string_lossy().to_string();
-            if name == ".." || name == "." {
-                continue;
-            }
-            let is_child_dir = entry_res.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
-            let size = if is_child_dir {
-                0
-            } else {
-                entry_res.metadata().map(|m| m.len()).unwrap_or(0)
-            };
-            let child_id = *next_id;
-            *next_id += 1;
-            let child_dest = format!("{}/{}", dest_prefix.trim_end_matches('/'), name);
-            queue.push(TransferQueueItem {
-                id: child_id,
-                batch_id,
-                filename: name.clone(),
-                source_path: child_path.to_string_lossy().to_string(),
-                target_path: child_dest.clone(),
-                direction,
-                protocol,
-                size_bytes: size,
-                transferred_bytes: 0,
-                speed_mbps: 0.0,
-                status: TransferStatus::Queued,
-                is_dir: is_child_dir,
-                parent_id: Some(parent_id),
-            });
-            if is_child_dir {
-                scan_local_folder_for_queue(
-                    &child_path,
-                    &child_dest,
-                    batch_id,
-                    child_id,
-                    direction,
-                    protocol,
-                    next_id,
-                    queue,
-                );
-            }
-        }
-    }
-}
-
-fn scan_remote_folder_for_queue(
-    protocol: Protocol,
-    host: &str,
-    port: u16,
-    username: &str,
-    password: Option<&str>,
-    remote_dir: &str,
-    local_dir: &std::path::Path,
-    batch_id: usize,
-    parent_id: usize,
-    next_id: &mut usize,
-    queue: &mut Vec<TransferQueueItem>,
-    tx_log: &std::sync::mpsc::Sender<TransferProgressUpdate>,
-) {
-    let _ = tx_log.send(TransferProgressUpdate::Log {
-        kind: ServerLogKind::Command,
-        message: format!("CWD {}", remote_dir),
-    });
-    let _ = tx_log.send(TransferProgressUpdate::Log {
-        kind: ServerLogKind::Command,
-        message: "PASV".to_string(),
-    });
-    let _ = tx_log.send(TransferProgressUpdate::Log {
-        kind: ServerLogKind::Command,
-        message: "LIST".to_string(),
-    });
-    if let Ok(entries) = crate::network::list_remote_directory(protocol, host, port, username, password, remote_dir, true) {
-        let _ = tx_log.send(TransferProgressUpdate::Log {
-            kind: ServerLogKind::Response,
-            message: format!("226 Nalezeno {} položek v {}", entries.len(), remote_dir),
-        });
-        for child in entries {
-            if child.name == ".." || child.name == "." {
-                continue;
-            }
-            let child_id = *next_id;
-            *next_id += 1;
-            let child_local = local_dir.join(&child.name);
-            queue.push(TransferQueueItem {
-                id: child_id,
-                batch_id,
-                filename: child.name.clone(),
-                source_path: child.path.clone(),
-                target_path: child_local.to_string_lossy().to_string(),
-                direction: TransferDirection::Download,
-                protocol,
-                size_bytes: child.size,
-                transferred_bytes: 0,
-                speed_mbps: 0.0,
-                status: TransferStatus::Queued,
-                is_dir: child.is_dir,
-                parent_id: Some(parent_id),
-            });
-            if child.is_dir {
-                scan_remote_folder_for_queue(
-                    protocol,
-                    host,
-                    port,
-                    username,
-                    password,
-                    &child.path,
-                    &child_local,
-                    batch_id,
-                    child_id,
-                    next_id,
-                    queue,
-                    tx_log,
-                );
-            }
         }
     }
 }
@@ -626,6 +514,7 @@ impl RusterView {
             remote_sort_asc: true,
 
             transfer_queue: Vec::new(),
+            batch_scan_state: std::collections::HashMap::new(),
             max_concurrent_transfers: saved_state.max_concurrent_transfers,
             next_transfer_id: 1,
             next_batch_id: 1,
@@ -670,6 +559,7 @@ impl RusterView {
             bottom_tab: BottomPanelTab::Transfers,
             show_transfer_log: false,
             transfer_error_prompt: None,
+            transfer_overwrite_prompt: None,
 
             chmod_mode: 0o755,
             chmod_recursive: false,
@@ -1967,25 +1857,13 @@ impl RusterView {
                             target_path: dest.to_string_lossy().to_string(),
                             direction: TransferDirection::Upload,
                             protocol: Protocol::Sftp,
-                            size_bytes: entry.size,
+                            size_bytes: if is_dir { 0 } else { entry.size },
                             transferred_bytes: 0,
                             speed_mbps: 0.0,
                             status: TransferStatus::Queued,
                             is_dir,
                             parent_id: None,
                         });
-                        if is_dir && crate::archive::split_archive_path(std::path::Path::new(&entry.path)).is_none() {
-                            scan_local_folder_for_queue(
-                                &src,
-                                &dest.to_string_lossy(),
-                                batch_id,
-                                qid,
-                                TransferDirection::Upload,
-                                Protocol::Sftp,
-                                &mut self.next_transfer_id,
-                                &mut self.transfer_queue,
-                            );
-                        }
                         tasks.push(TransferTask {
                             queue_id: qid,
                             filename: entry.name.clone(),
@@ -2020,25 +1898,13 @@ impl RusterView {
                             target_path: target_path.clone(),
                             direction: TransferDirection::Upload,
                             protocol,
-                            size_bytes: entry.size,
+                            size_bytes: if is_dir { 0 } else { entry.size },
                             transferred_bytes: 0,
                             speed_mbps: 0.0,
                             status: TransferStatus::Queued,
                             is_dir,
                             parent_id: None,
                         });
-                        if is_dir && crate::archive::split_archive_path(std::path::Path::new(&entry.path)).is_none() {
-                            scan_local_folder_for_queue(
-                                std::path::Path::new(&entry.path),
-                                &target_path,
-                                batch_id,
-                                qid,
-                                TransferDirection::Upload,
-                                protocol,
-                                &mut self.next_transfer_id,
-                                &mut self.transfer_queue,
-                            );
-                        }
                         tasks.push(TransferTask {
                             queue_id: qid,
                             filename: entry.name.clone(),
@@ -2076,25 +1942,13 @@ impl RusterView {
                             target_path: dest.to_string_lossy().to_string(),
                             direction: TransferDirection::Download,
                             protocol: Protocol::Sftp,
-                            size_bytes: entry.size,
+                            size_bytes: if is_dir { 0 } else { entry.size },
                             transferred_bytes: 0,
                             speed_mbps: 0.0,
                             status: TransferStatus::Queued,
                             is_dir,
                             parent_id: None,
                         });
-                        if is_dir && crate::archive::split_archive_path(std::path::Path::new(&entry.path)).is_none() {
-                            scan_local_folder_for_queue(
-                                &src,
-                                &dest.to_string_lossy(),
-                                batch_id,
-                                qid,
-                                TransferDirection::Download,
-                                Protocol::Sftp,
-                                &mut self.next_transfer_id,
-                                &mut self.transfer_queue,
-                            );
-                        }
                         tasks.push(TransferTask {
                             queue_id: qid,
                             filename: entry.name.clone(),
@@ -2128,7 +1982,7 @@ impl RusterView {
                             target_path: target_path.to_string_lossy().to_string(),
                             direction: TransferDirection::Download,
                             protocol,
-                            size_bytes: entry.size,
+                            size_bytes: if is_dir { 0 } else { entry.size },
                             transferred_bytes: 0,
                             speed_mbps: 0.0,
                             status: TransferStatus::Queued,
@@ -2173,7 +2027,15 @@ impl RusterView {
         }
 
         let total_items = tasks.len();
-        let total_bytes: u64 = tasks.iter().map(|t| t.size_bytes).sum();
+        let total_bytes: u64 = tasks
+            .iter()
+            .filter(|t| !matches!(t.kind, TransferKind::Download { is_dir: true, .. } | TransferKind::Upload { is_dir: true, .. }))
+            .map(|t| t.size_bytes)
+            .sum();
+        let has_dirs = tasks.iter().any(|t| match &t.kind {
+            TransferKind::Download { is_dir, .. } | TransferKind::Upload { is_dir, .. } => *is_dir,
+            TransferKind::Local { src, .. } => src.is_dir(),
+        });
         let first_filename = tasks.first().map(|t| t.filename.clone()).unwrap_or_default();
         let first_src = tasks.first().map(|t| t.source_display.clone()).unwrap_or_default();
         let first_target = tasks.first().map(|t| t.target_display.clone()).unwrap_or_default();
@@ -2184,7 +2046,7 @@ impl RusterView {
             total_items,
             current_item_index: 1,
             current_filename: first_filename,
-            source_path: first_src,
+            source_path: first_src.clone(),
             target_path: first_target,
             file_bytes_transferred: 0,
             file_bytes_total: first_size,
@@ -2192,9 +2054,22 @@ impl RusterView {
             total_bytes,
             speed_mbps: 0.0,
             eta_seconds: None,
+            is_scanning: has_dirs,
             is_completed: false,
             error_message: None,
         });
+        if has_dirs {
+            self.batch_scan_state.insert(
+                batch_id,
+                BatchScanState {
+                    is_scanning: true,
+                    current_path: first_src,
+                    dirs_scanned: 0,
+                    files_found: 0,
+                    bytes_found: total_bytes,
+                },
+            );
+        }
         // Do not popup a blocking modal window - keep workflow smooth like FileZilla
         self.active_modal = ActiveModal::None;
         self.show_queue = true;
@@ -2214,195 +2089,198 @@ impl RusterView {
             self.max_concurrent_transfers.clamp(1, 10)
         };
 
-        // Spawn background worker thread
+        // Spawn background coordinator + worker pool (concurrent directory discovery + file transfers)
         std::thread::spawn(move || {
-            let mut disc_items = Vec::new();
-            let mut next_disc_id = 1_000_000 + batch_id * 10000;
+            enum WorkItem {
+                ScanRemoteDir {
+                    queue_id: usize,
+                    protocol: Protocol,
+                    host: String,
+                    port: u16,
+                    username: String,
+                    password: Option<String>,
+                    remote_path: String,
+                    local_path: PathBuf,
+                    remove_source: bool,
+                },
+                ScanLocalDir {
+                    queue_id: usize,
+                    direction: TransferDirection,
+                    protocol: Protocol,
+                    host: String,
+                    port: u16,
+                    username: String,
+                    password: Option<String>,
+                    src_path: PathBuf,
+                    dest_path: String,
+                    is_remote_upload: bool,
+                    remove_source: bool,
+                },
+                TransferFile(TransferTask),
+            }
+
+            struct WorkQueueState {
+                queue: std::collections::VecDeque<WorkItem>,
+                pending_scans: usize,
+            }
+
+            struct ScanCounters {
+                dirs_scanned: usize,
+                files_found: usize,
+                bytes_found: u64,
+            }
+
+            let mut initial_queue = std::collections::VecDeque::new();
+            let mut initial_pending_scans = 0usize;
+            let mut initial_files = 0usize;
+            let mut initial_bytes = 0u64;
+            let mut first_scan_path = String::new();
+
             for t in &bg_tasks {
                 if cancel_signal_bg.load(std::sync::atomic::Ordering::SeqCst) {
                     let _ = tx.send(TransferProgressUpdate::AllFinished);
                     return;
                 }
                 match &t.kind {
-                    TransferKind::Download { protocol, host, port, username, password, remote_path, local_path, is_dir, .. } => {
-                        if *is_dir {
-                            scan_remote_folder_for_queue(
-                                *protocol,
-                                host,
-                                *port,
-                                username,
-                                password.as_deref(),
-                                remote_path,
-                                local_path,
-                                batch_id,
-                                t.queue_id,
-                                &mut next_disc_id,
-                                &mut disc_items,
-                                &tx,
-                            );
-                        }
-                    }
-                    TransferKind::Upload { protocol, local_path, remote_path, is_dir, .. } => {
-                        if *is_dir {
-                            let mut local_next_id = next_disc_id;
-                            scan_local_folder_for_queue(
-                                local_path,
-                                remote_path,
-                                batch_id,
-                                t.queue_id,
-                                TransferDirection::Upload,
-                                *protocol,
-                                &mut local_next_id,
-                                &mut disc_items,
-                            );
-                            next_disc_id = local_next_id;
-                        }
-                    }
-                    TransferKind::Local { src, dest, .. } => {
-                        if src.is_dir() {
-                            let mut local_next_id = next_disc_id;
-                            scan_local_folder_for_queue(
-                                src,
-                                &dest.to_string_lossy(),
-                                batch_id,
-                                t.queue_id,
-                                TransferDirection::Download,
-                                Protocol::Sftp,
-                                &mut local_next_id,
-                                &mut disc_items,
-                            );
-                            next_disc_id = local_next_id;
-                        }
-                    }
-                }
-            }
-            if !disc_items.is_empty() {
-                let _ = tx.send(TransferProgressUpdate::DiscoveredItems { items: disc_items.clone() });
-            }
-
-            // Extract leaf files for actual parallel transfer
-            let mut file_tasks = std::collections::VecDeque::new();
-
-            for t in &bg_tasks {
-                match &t.kind {
-                    TransferKind::Download { local_path, is_dir, .. } => {
+                    TransferKind::Download { protocol, host, port, username, password, remote_path, local_path, is_dir, remove_source } => {
                         if *is_dir {
                             let _ = std::fs::create_dir_all(local_path);
+                            if first_scan_path.is_empty() {
+                                first_scan_path = remote_path.clone();
+                            }
+                            initial_pending_scans += 1;
+                            initial_queue.push_back(WorkItem::ScanRemoteDir {
+                                queue_id: t.queue_id,
+                                protocol: *protocol,
+                                host: host.clone(),
+                                port: *port,
+                                username: username.clone(),
+                                password: password.clone(),
+                                remote_path: remote_path.clone(),
+                                local_path: local_path.clone(),
+                                remove_source: *remove_source,
+                            });
                         } else {
-                            file_tasks.push_back(t.clone());
+                            initial_files += 1;
+                            initial_bytes += t.size_bytes;
+                            initial_queue.push_back(WorkItem::TransferFile(t.clone()));
                         }
                     }
-                    TransferKind::Upload { protocol, host, port, username, password, remote_path, is_dir, .. } => {
+                    TransferKind::Upload { protocol, host, port, username, password, local_path, remote_path, is_dir, remove_source } => {
                         if *is_dir {
                             let _ = remote_mkdir(*protocol, host, *port, username, password.as_deref(), remote_path);
+                            if first_scan_path.is_empty() {
+                                first_scan_path = local_path.to_string_lossy().to_string();
+                            }
+                            initial_pending_scans += 1;
+                            initial_queue.push_back(WorkItem::ScanLocalDir {
+                                queue_id: t.queue_id,
+                                direction: TransferDirection::Upload,
+                                protocol: *protocol,
+                                host: host.clone(),
+                                port: *port,
+                                username: username.clone(),
+                                password: password.clone(),
+                                src_path: local_path.clone(),
+                                dest_path: remote_path.clone(),
+                                is_remote_upload: true,
+                                remove_source: *remove_source,
+                            });
                         } else {
-                            file_tasks.push_back(t.clone());
+                            initial_files += 1;
+                            initial_bytes += t.size_bytes;
+                            initial_queue.push_back(WorkItem::TransferFile(t.clone()));
                         }
                     }
-                    TransferKind::Local { dest, .. } => {
-                        if dest.is_dir() || t.filename.ends_with('/') {
+                    TransferKind::Local { src, dest, remove_source } => {
+                        if src.is_dir() && crate::archive::split_archive_path(src).is_none() {
                             let _ = std::fs::create_dir_all(dest);
+                            if first_scan_path.is_empty() {
+                                first_scan_path = src.to_string_lossy().to_string();
+                            }
+                            initial_pending_scans += 1;
+                            initial_queue.push_back(WorkItem::ScanLocalDir {
+                                queue_id: t.queue_id,
+                                direction: TransferDirection::Download,
+                                protocol: Protocol::Sftp,
+                                host: String::new(),
+                                port: 22,
+                                username: String::new(),
+                                password: None,
+                                src_path: src.clone(),
+                                dest_path: dest.to_string_lossy().to_string(),
+                                is_remote_upload: false,
+                                remove_source: *remove_source,
+                            });
                         } else {
-                            file_tasks.push_back(t.clone());
+                            initial_files += 1;
+                            initial_bytes += t.size_bytes;
+                            initial_queue.push_back(WorkItem::TransferFile(t.clone()));
                         }
                     }
                 }
             }
 
-            for item in &disc_items {
-                if item.is_dir {
-                    match item.direction {
-                        TransferDirection::Download => {
-                            let _ = std::fs::create_dir_all(&item.target_path);
-                        }
-                        TransferDirection::Upload => {
-                            if let Some(t) = bg_tasks.first() {
-                                if let TransferKind::Upload { protocol, host, port, username, password, .. } = &t.kind {
-                                    let _ = remote_mkdir(*protocol, host, *port, username, password.as_deref(), &item.target_path);
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let kind = match item.direction {
-                        TransferDirection::Download => {
-                            let (host, port, username, password) = if let Some(t) = bg_tasks.first() {
-                                match &t.kind {
-                                    TransferKind::Download { host, port, username, password, .. } => (host.clone(), *port, username.clone(), password.clone()),
-                                    _ => (String::new(), 21, String::new(), None),
-                                }
-                            } else {
-                                (String::new(), 21, String::new(), None)
-                            };
-                            TransferKind::Download {
-                                protocol: item.protocol,
-                                host,
-                                port,
-                                username,
-                                password,
-                                remote_path: item.source_path.clone(),
-                                local_path: PathBuf::from(&item.target_path),
-                                is_dir: false,
-                                remove_source: false,
-                            }
-                        }
-                        TransferDirection::Upload => {
-                            let (host, port, username, password) = if let Some(t) = bg_tasks.first() {
-                                match &t.kind {
-                                    TransferKind::Upload { host, port, username, password, .. } => (host.clone(), *port, username.clone(), password.clone()),
-                                    _ => (String::new(), 21, String::new(), None),
-                                }
-                            } else {
-                                (String::new(), 21, String::new(), None)
-                            };
-                            TransferKind::Upload {
-                                protocol: item.protocol,
-                                host,
-                                port,
-                                username,
-                                password,
-                                local_path: PathBuf::from(&item.source_path),
-                                remote_path: item.target_path.clone(),
-                                is_dir: false,
-                                remove_source: false,
-                            }
-                        }
-                    };
-
-                    file_tasks.push_back(TransferTask {
-                        queue_id: item.id,
-                        filename: item.filename.clone(),
-                        source_display: item.source_path.clone(),
-                        target_display: item.target_path.clone(),
-                        size_bytes: item.size_bytes,
-                        kind,
-                    });
-                }
-            }
-
-            let total_files = file_tasks.len();
-            let total_bytes: u64 = file_tasks.iter().map(|t| t.size_bytes).sum();
-            let _ = tx.send(TransferProgressUpdate::BatchInitialized { total_items: total_files, total_bytes });
-
-            if file_tasks.is_empty() {
+            if initial_queue.is_empty() {
                 let _ = tx.send(TransferProgressUpdate::AllFinished);
                 return;
             }
 
-            let num_workers = max_workers.clamp(1, 8).min(file_tasks.len());
-            let work_queue = std::sync::Arc::new(std::sync::Mutex::new(file_tasks));
+            if initial_pending_scans > 0 {
+                let _ = tx.send(TransferProgressUpdate::ScanProgress {
+                    batch_id,
+                    is_scanning: true,
+                    current_path: first_scan_path,
+                    dirs_scanned: 0,
+                    files_found: initial_files,
+                    bytes_found: initial_bytes,
+                });
+            } else {
+                let _ = tx.send(TransferProgressUpdate::BatchInitialized {
+                    total_items: initial_files,
+                    total_bytes: initial_bytes,
+                });
+            }
+
+            let num_workers = if initial_pending_scans == 0 {
+                max_workers.clamp(1, 8).min(initial_queue.len())
+            } else {
+                max_workers.clamp(1, 8)
+            };
+
+            let next_disc_id = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(
+                1_000_000 + batch_id.saturating_mul(1_000_000),
+            ));
+            let scan_counters = std::sync::Arc::new(std::sync::Mutex::new(ScanCounters {
+                dirs_scanned: 0,
+                files_found: initial_files,
+                bytes_found: initial_bytes,
+            }));
+            let work_state = std::sync::Arc::new(std::sync::Mutex::new(WorkQueueState {
+                queue: initial_queue,
+                pending_scans: initial_pending_scans,
+            }));
+            let work_cvar = std::sync::Arc::new(std::sync::Condvar::new());
             let pause_lock = std::sync::Arc::new(std::sync::Mutex::new(false));
             let pause_cvar = std::sync::Arc::new(std::sync::Condvar::new());
             let skip_all_errors = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            // 0 = Ask, 1 = OverwriteAll, 2 = SkipAll
+            let overwrite_policy = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+            let overwrite_prompt_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
             let cancelled = cancel_signal_bg;
             let mut worker_handles = Vec::new();
 
             for _ in 0..num_workers {
-                let q = std::sync::Arc::clone(&work_queue);
+                let work_state = std::sync::Arc::clone(&work_state);
+                let work_cvar = std::sync::Arc::clone(&work_cvar);
+                let next_disc_id = std::sync::Arc::clone(&next_disc_id);
+                let scan_counters = std::sync::Arc::clone(&scan_counters);
                 let tx = tx.clone();
                 let pause_lock = std::sync::Arc::clone(&pause_lock);
                 let pause_cvar = std::sync::Arc::clone(&pause_cvar);
                 let skip_all_errors = std::sync::Arc::clone(&skip_all_errors);
+                let overwrite_policy = std::sync::Arc::clone(&overwrite_policy);
+                let overwrite_prompt_lock = std::sync::Arc::clone(&overwrite_prompt_lock);
                 let cancelled = std::sync::Arc::clone(&cancelled);
 
                 let h = std::thread::spawn(move || {
@@ -2419,192 +2297,599 @@ impl RusterView {
                             break;
                         }
 
-                        let task = {
-                            let mut guard = q.lock().unwrap();
-                            guard.pop_front()
+                        let work_item = {
+                            let mut guard = work_state.lock().unwrap();
+                            loop {
+                                if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                                    break None;
+                                }
+                                if let Some(item) = guard.queue.pop_front() {
+                                    break Some(item);
+                                }
+                                if guard.pending_scans == 0 {
+                                    break None;
+                                }
+                                guard = work_cvar.wait(guard).unwrap();
+                            }
                         };
-                        let Some(task) = task else {
+                        let Some(work_item) = work_item else {
                             break;
                         };
 
-                        loop {
-                            if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-                                break;
-                            }
-
-                            let queue_id = task.queue_id;
-                            let task_size = task.size_bytes;
-                            let filename = task.filename.clone();
-
-                            let _ = tx.send(TransferProgressUpdate::ItemStarted {
-                                filename: filename.clone(),
-                                src: task.source_display.clone(),
-                                target: task.target_display.clone(),
-                                size_bytes: task_size,
+                        match work_item {
+                            WorkItem::ScanRemoteDir {
                                 queue_id,
-                            });
-
-                            let start_time = std::time::Instant::now();
-                            let tx_prog = tx.clone();
-                            let mut on_prog = move |cur_bytes: u64, total_bytes: u64| {
-                                let real_total = if total_bytes > 0 { total_bytes } else { task_size };
-                                let elapsed = start_time.elapsed().as_secs_f64();
-                                let speed = if elapsed > 0.05 {
-                                    (cur_bytes as f64 / 1_048_576.0) / elapsed
-                                } else {
-                                    0.0
-                                };
-                                let eta = if speed > 0.01 && real_total > cur_bytes {
-                                    Some(((real_total.saturating_sub(cur_bytes)) as f64 / (speed * 1_048_576.0)) as u64)
-                                } else {
-                                    None
-                                };
-                                let _ = tx_prog.send(TransferProgressUpdate::Progress {
-                                    queue_id,
-                                    bytes_transferred: cur_bytes,
-                                    total_bytes: real_total,
-                                    speed_mbps: speed,
-                                    eta_seconds: eta,
+                                protocol,
+                                host,
+                                port,
+                                username,
+                                password,
+                                remote_path,
+                                local_path,
+                                remove_source,
+                            } => {
+                                let _ = tx.send(TransferProgressUpdate::Log {
+                                    kind: ServerLogKind::Command,
+                                    message: format!("CWD {}", remote_path),
                                 });
-                            };
+                                let _ = tx.send(TransferProgressUpdate::Log {
+                                    kind: ServerLogKind::Command,
+                                    message: "PASV".to_string(),
+                                });
+                                let _ = tx.send(TransferProgressUpdate::Log {
+                                    kind: ServerLogKind::Command,
+                                    message: "LIST".to_string(),
+                                });
 
-                            let tx_log = tx.clone();
-                            let mut on_log = move |kind: ServerLogKind, message: String| {
-                                let _ = tx_log.send(TransferProgressUpdate::Log { kind, message });
-                            };
+                                {
+                                    let sc = scan_counters.lock().unwrap();
+                                    let _ = tx.send(TransferProgressUpdate::ScanProgress {
+                                        batch_id,
+                                        is_scanning: true,
+                                        current_path: remote_path.clone(),
+                                        dirs_scanned: sc.dirs_scanned,
+                                        files_found: sc.files_found,
+                                        bytes_found: sc.bytes_found,
+                                    });
+                                }
 
-                            let res = match &task.kind {
-                                TransferKind::Download { protocol, host, port, username, password, remote_path, local_path, remove_source, .. } => {
-                                    let r = download_from_remote_with_progress_and_log(
-                                        *protocol,
-                                        host,
-                                        *port,
-                                        username,
-                                        password.as_deref(),
-                                        remote_path,
-                                        local_path,
-                                        task_size,
-                                        &mut on_prog,
-                                        &mut on_log,
-                                    );
-                                    if r.is_ok() && *remove_source {
-                                        let _ = remote_delete(*protocol, host, *port, username, password.as_deref(), remote_path);
+                                let mut disc_items = Vec::new();
+                                let mut new_work = Vec::new();
+                                let mut new_scans = 0usize;
+                                let mut new_files = 0usize;
+                                let mut new_bytes = 0u64;
+
+                                match crate::network::list_remote_directory(
+                                    protocol,
+                                    &host,
+                                    port,
+                                    &username,
+                                    password.as_deref(),
+                                    &remote_path,
+                                    true,
+                                ) {
+                                    Ok(entries) => {
+                                        let _ = tx.send(TransferProgressUpdate::Log {
+                                            kind: ServerLogKind::Response,
+                                            message: format!("226 Nalezeno {} položek v {}", entries.len(), remote_path),
+                                        });
+                                        for child in entries {
+                                            if child.name == ".." || child.name == "." {
+                                                continue;
+                                            }
+                                            let child_id = next_disc_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                            let child_local = local_path.join(&child.name);
+                                            let child_size = if child.is_dir { 0 } else { child.size };
+                                            disc_items.push(TransferQueueItem {
+                                                id: child_id,
+                                                batch_id,
+                                                filename: child.name.clone(),
+                                                source_path: child.path.clone(),
+                                                target_path: child_local.to_string_lossy().to_string(),
+                                                direction: TransferDirection::Download,
+                                                protocol,
+                                                size_bytes: child_size,
+                                                transferred_bytes: 0,
+                                                speed_mbps: 0.0,
+                                                status: TransferStatus::Queued,
+                                                is_dir: child.is_dir,
+                                                parent_id: Some(queue_id),
+                                            });
+                                            if child.is_dir {
+                                                let _ = std::fs::create_dir_all(&child_local);
+                                                new_scans += 1;
+                                                new_work.push(WorkItem::ScanRemoteDir {
+                                                    queue_id: child_id,
+                                                    protocol,
+                                                    host: host.clone(),
+                                                    port,
+                                                    username: username.clone(),
+                                                    password: password.clone(),
+                                                    remote_path: child.path,
+                                                    local_path: child_local,
+                                                    remove_source,
+                                                });
+                                            } else {
+                                                new_files += 1;
+                                                new_bytes += child.size;
+                                                new_work.push(WorkItem::TransferFile(TransferTask {
+                                                    queue_id: child_id,
+                                                    filename: child.name,
+                                                    source_display: child.path.clone(),
+                                                    target_display: child_local.to_string_lossy().to_string(),
+                                                    size_bytes: child.size,
+                                                    kind: TransferKind::Download {
+                                                        protocol,
+                                                        host: host.clone(),
+                                                        port,
+                                                        username: username.clone(),
+                                                        password: password.clone(),
+                                                        remote_path: child.path,
+                                                        local_path: child_local,
+                                                        is_dir: false,
+                                                        remove_source,
+                                                    },
+                                                }));
+                                            }
+                                        }
                                     }
-                                    r
-                                }
-                                TransferKind::Upload { protocol, host, port, username, password, local_path, remote_path, remove_source, .. } => {
-                                    let r = upload_to_remote_with_progress_and_log(
-                                        *protocol,
-                                        host,
-                                        *port,
-                                        username,
-                                        password.as_deref(),
-                                        local_path,
-                                        remote_path,
-                                        &mut on_prog,
-                                        &mut on_log,
-                                    );
-                                    if r.is_ok() && *remove_source {
-                                        let _ = delete_local_item(local_path, false);
+                                    Err(err_str) => {
+                                        let _ = tx.send(TransferProgressUpdate::Log {
+                                            kind: ServerLogKind::Error,
+                                            message: format!("Chyba čtení složky {}: {}", remote_path, err_str),
+                                        });
                                     }
-                                    r
                                 }
-                                TransferKind::Local { src, dest, remove_source } => {
-                                    if let Some((archive_path, inner_path)) = crate::archive::split_archive_path(src) {
-                                        crate::archive::extract_entry_to(&archive_path, &inner_path, dest.parent().unwrap_or(dest))
-                                    } else if *remove_source {
-                                        move_local_item_with_progress(src, dest, &mut on_prog).map_err(|e| e.to_string())
+
+                                if !disc_items.is_empty() {
+                                    let _ = tx.send(TransferProgressUpdate::DiscoveredItems { items: disc_items });
+                                }
+
+                                let (dirs_scanned, files_found, bytes_found) = {
+                                    let mut sc = scan_counters.lock().unwrap();
+                                    sc.dirs_scanned += 1;
+                                    sc.files_found += new_files;
+                                    sc.bytes_found += new_bytes;
+                                    (sc.dirs_scanned, sc.files_found, sc.bytes_found)
+                                };
+
+                                let still_scanning = {
+                                    let mut guard = work_state.lock().unwrap();
+                                    for w in new_work {
+                                        guard.queue.push_back(w);
+                                    }
+                                    guard.pending_scans = guard.pending_scans.saturating_add(new_scans).saturating_sub(1);
+                                    work_cvar.notify_all();
+                                    guard.pending_scans > 0
+                                };
+
+                                let _ = tx.send(TransferProgressUpdate::ScanProgress {
+                                    batch_id,
+                                    is_scanning: still_scanning,
+                                    current_path: remote_path,
+                                    dirs_scanned,
+                                    files_found,
+                                    bytes_found,
+                                });
+                                if !still_scanning {
+                                    let _ = tx.send(TransferProgressUpdate::BatchInitialized {
+                                        total_items: files_found,
+                                        total_bytes: bytes_found,
+                                    });
+                                }
+                            }
+                            WorkItem::ScanLocalDir {
+                                queue_id,
+                                direction,
+                                protocol,
+                                host,
+                                port,
+                                username,
+                                password,
+                                src_path,
+                                dest_path,
+                                is_remote_upload,
+                                remove_source,
+                            } => {
+                                let display_path = src_path.to_string_lossy().to_string();
+                                {
+                                    let sc = scan_counters.lock().unwrap();
+                                    let _ = tx.send(TransferProgressUpdate::ScanProgress {
+                                        batch_id,
+                                        is_scanning: true,
+                                        current_path: display_path.clone(),
+                                        dirs_scanned: sc.dirs_scanned,
+                                        files_found: sc.files_found,
+                                        bytes_found: sc.bytes_found,
+                                    });
+                                }
+
+                                let mut disc_items = Vec::new();
+                                let mut new_work = Vec::new();
+                                let mut new_scans = 0usize;
+                                let mut new_files = 0usize;
+                                let mut new_bytes = 0u64;
+
+                                if let Ok(entries) = std::fs::read_dir(&src_path) {
+                                    for entry_res in entries.flatten() {
+                                        let child_path = entry_res.path();
+                                        let name = entry_res.file_name().to_string_lossy().to_string();
+                                        if name == ".." || name == "." {
+                                            continue;
+                                        }
+                                        let is_child_dir = entry_res.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+                                        let size = if is_child_dir {
+                                            0
+                                        } else {
+                                            entry_res.metadata().map(|m| m.len()).unwrap_or(0)
+                                        };
+                                        let child_id = next_disc_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        let child_dest = format!("{}/{}", dest_path.trim_end_matches('/'), name);
+                                        disc_items.push(TransferQueueItem {
+                                            id: child_id,
+                                            batch_id,
+                                            filename: name.clone(),
+                                            source_path: child_path.to_string_lossy().to_string(),
+                                            target_path: child_dest.clone(),
+                                            direction,
+                                            protocol,
+                                            size_bytes: size,
+                                            transferred_bytes: 0,
+                                            speed_mbps: 0.0,
+                                            status: TransferStatus::Queued,
+                                            is_dir: is_child_dir,
+                                            parent_id: Some(queue_id),
+                                        });
+                                        if is_child_dir {
+                                            if is_remote_upload {
+                                                let _ = remote_mkdir(protocol, &host, port, &username, password.as_deref(), &child_dest);
+                                            } else {
+                                                let _ = std::fs::create_dir_all(&child_dest);
+                                            }
+                                            new_scans += 1;
+                                            new_work.push(WorkItem::ScanLocalDir {
+                                                queue_id: child_id,
+                                                direction,
+                                                protocol,
+                                                host: host.clone(),
+                                                port,
+                                                username: username.clone(),
+                                                password: password.clone(),
+                                                src_path: child_path,
+                                                dest_path: child_dest,
+                                                is_remote_upload,
+                                                remove_source,
+                                            });
+                                        } else {
+                                            new_files += 1;
+                                            new_bytes += size;
+                                            let kind = if is_remote_upload {
+                                                TransferKind::Upload {
+                                                    protocol,
+                                                    host: host.clone(),
+                                                    port,
+                                                    username: username.clone(),
+                                                    password: password.clone(),
+                                                    local_path: child_path.clone(),
+                                                    remote_path: child_dest.clone(),
+                                                    is_dir: false,
+                                                    remove_source,
+                                                }
+                                            } else {
+                                                TransferKind::Local {
+                                                    src: child_path.clone(),
+                                                    dest: PathBuf::from(&child_dest),
+                                                    remove_source,
+                                                }
+                                            };
+                                            new_work.push(WorkItem::TransferFile(TransferTask {
+                                                queue_id: child_id,
+                                                filename: name,
+                                                source_display: child_path.to_string_lossy().to_string(),
+                                                target_display: child_dest,
+                                                size_bytes: size,
+                                                kind,
+                                            }));
+                                        }
+                                    }
+                                }
+
+                                if !disc_items.is_empty() {
+                                    let _ = tx.send(TransferProgressUpdate::DiscoveredItems { items: disc_items });
+                                }
+
+                                let (dirs_scanned, files_found, bytes_found) = {
+                                    let mut sc = scan_counters.lock().unwrap();
+                                    sc.dirs_scanned += 1;
+                                    sc.files_found += new_files;
+                                    sc.bytes_found += new_bytes;
+                                    (sc.dirs_scanned, sc.files_found, sc.bytes_found)
+                                };
+
+                                let still_scanning = {
+                                    let mut guard = work_state.lock().unwrap();
+                                    for w in new_work {
+                                        guard.queue.push_back(w);
+                                    }
+                                    guard.pending_scans = guard.pending_scans.saturating_add(new_scans).saturating_sub(1);
+                                    work_cvar.notify_all();
+                                    guard.pending_scans > 0
+                                };
+
+                                let _ = tx.send(TransferProgressUpdate::ScanProgress {
+                                    batch_id,
+                                    is_scanning: still_scanning,
+                                    current_path: display_path,
+                                    dirs_scanned,
+                                    files_found,
+                                    bytes_found,
+                                });
+                                if !still_scanning {
+                                    let _ = tx.send(TransferProgressUpdate::BatchInitialized {
+                                        total_items: files_found,
+                                        total_bytes: bytes_found,
+                                    });
+                                }
+                            }
+                            WorkItem::TransferFile(task) => {
+                                // Check if local destination file already exists before downloading
+                                if let TransferKind::Download { local_path, .. } = &task.kind {
+                                    if local_path.exists() {
+                                        let mut should_skip = false;
+                                        let policy = overwrite_policy.load(std::sync::atomic::Ordering::SeqCst);
+                                        if policy == 2 {
+                                            should_skip = true;
+                                        } else if policy == 0 {
+                                            let _prompt_guard = overwrite_prompt_lock.lock().unwrap();
+                                            let policy_now = overwrite_policy.load(std::sync::atomic::Ordering::SeqCst);
+                                            if policy_now == 2 {
+                                                should_skip = true;
+                                            } else if policy_now == 0 && !cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                                                {
+                                                    let mut p = pause_lock.lock().unwrap();
+                                                    *p = true;
+                                                }
+                                                let local_size = std::fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
+                                                let (resp_tx, resp_rx) = std::sync::mpsc::channel();
+                                                let _ = tx.send(TransferProgressUpdate::PromptOverwrite {
+                                                    queue_id: task.queue_id,
+                                                    filename: task.filename.clone(),
+                                                    src: task.source_display.clone(),
+                                                    target: task.target_display.clone(),
+                                                    remote_size: task.size_bytes,
+                                                    local_size,
+                                                    resp_tx,
+                                                });
+                                                let action = resp_rx.recv().unwrap_or(OverwriteAction::Cancel);
+                                                match action {
+                                                    OverwriteAction::Overwrite => {}
+                                                    OverwriteAction::OverwriteAll => {
+                                                        overwrite_policy.store(1, std::sync::atomic::Ordering::SeqCst);
+                                                    }
+                                                    OverwriteAction::Skip => {
+                                                        should_skip = true;
+                                                    }
+                                                    OverwriteAction::SkipAll => {
+                                                        overwrite_policy.store(2, std::sync::atomic::Ordering::SeqCst);
+                                                        should_skip = true;
+                                                    }
+                                                    OverwriteAction::Cancel => {
+                                                        cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                                                        {
+                                                            let mut guard = work_state.lock().unwrap();
+                                                            guard.queue.clear();
+                                                            guard.pending_scans = 0;
+                                                            work_cvar.notify_all();
+                                                        }
+                                                        should_skip = true;
+                                                    }
+                                                }
+                                                {
+                                                    let mut p = pause_lock.lock().unwrap();
+                                                    *p = false;
+                                                    pause_cvar.notify_all();
+                                                }
+                                            }
+                                        }
+
+                                        if should_skip {
+                                            if !cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                                                let _ = tx.send(TransferProgressUpdate::Log {
+                                                    kind: ServerLogKind::Status,
+                                                    message: format!("Přeskočeno (soubor již existuje): {}", task.filename),
+                                                });
+                                                let _ = tx.send(TransferProgressUpdate::ItemDone {
+                                                    queue_id: task.queue_id,
+                                                    size_bytes: 0,
+                                                });
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                }
+
+                                loop {
+                                    if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                                        break;
+                                    }
+
+                                    let queue_id = task.queue_id;
+                                    let task_size = task.size_bytes;
+                                    let filename = task.filename.clone();
+
+                                    let _ = tx.send(TransferProgressUpdate::ItemStarted {
+                                        filename: filename.clone(),
+                                        src: task.source_display.clone(),
+                                        target: task.target_display.clone(),
+                                        size_bytes: task_size,
+                                        queue_id,
+                                    });
+
+                                    let start_time = std::time::Instant::now();
+                                    let tx_prog = tx.clone();
+                                    let mut on_prog = move |cur_bytes: u64, total_bytes: u64| {
+                                        let real_total = if total_bytes > 0 { total_bytes } else { task_size };
+                                        let elapsed = start_time.elapsed().as_secs_f64();
+                                        let speed = if elapsed > 0.05 {
+                                            (cur_bytes as f64 / 1_048_576.0) / elapsed
+                                        } else {
+                                            0.0
+                                        };
+                                        let eta = if speed > 0.01 && real_total > cur_bytes {
+                                            Some(((real_total.saturating_sub(cur_bytes)) as f64 / (speed * 1_048_576.0)) as u64)
+                                        } else {
+                                            None
+                                        };
+                                        let _ = tx_prog.send(TransferProgressUpdate::Progress {
+                                            queue_id,
+                                            bytes_transferred: cur_bytes,
+                                            total_bytes: real_total,
+                                            speed_mbps: speed,
+                                            eta_seconds: eta,
+                                        });
+                                    };
+
+                                    let tx_log = tx.clone();
+                                    let mut on_log = move |kind: ServerLogKind, message: String| {
+                                        let _ = tx_log.send(TransferProgressUpdate::Log { kind, message });
+                                    };
+
+                                    let res = match &task.kind {
+                                        TransferKind::Download { protocol, host, port, username, password, remote_path, local_path, remove_source, .. } => {
+                                            let r = download_from_remote_with_progress_and_log(
+                                                *protocol,
+                                                host,
+                                                *port,
+                                                username,
+                                                password.as_deref(),
+                                                remote_path,
+                                                local_path,
+                                                task_size,
+                                                &mut on_prog,
+                                                &mut on_log,
+                                            );
+                                            if r.is_ok() && *remove_source {
+                                                let _ = remote_delete(*protocol, host, *port, username, password.as_deref(), remote_path);
+                                            }
+                                            r
+                                        }
+                                        TransferKind::Upload { protocol, host, port, username, password, local_path, remote_path, remove_source, .. } => {
+                                            let r = upload_to_remote_with_progress_and_log(
+                                                *protocol,
+                                                host,
+                                                *port,
+                                                username,
+                                                password.as_deref(),
+                                                local_path,
+                                                remote_path,
+                                                &mut on_prog,
+                                                &mut on_log,
+                                            );
+                                            if r.is_ok() && *remove_source {
+                                                let _ = delete_local_item(local_path, false);
+                                            }
+                                            r
+                                        }
+                                        TransferKind::Local { src, dest, remove_source } => {
+                                            if let Some((archive_path, inner_path)) = crate::archive::split_archive_path(src) {
+                                                crate::archive::extract_entry_to(&archive_path, &inner_path, dest.parent().unwrap_or(dest))
+                                            } else if *remove_source {
+                                                move_local_item_with_progress(src, dest, &mut on_prog).map_err(|e| e.to_string())
+                                            } else {
+                                                copy_local_item_with_progress(src, dest, &mut on_prog).map(|_| ()).map_err(|e| e.to_string())
+                                            }
+                                        }
+                                    };
+
+                                    if let Err(err_str) = res {
+                                        let _ = tx.send(TransferProgressUpdate::Log {
+                                            kind: ServerLogKind::Error,
+                                            message: format!("Chyba přenosu {}: {}", filename, err_str),
+                                        });
+
+                                        if skip_all_errors.load(std::sync::atomic::Ordering::SeqCst) {
+                                            let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
+                                            break;
+                                        }
+
+                                        // Stop other workers from picking up new tasks while user decides
+                                        {
+                                            let mut p = pause_lock.lock().unwrap();
+                                            *p = true;
+                                        }
+
+                                        let (resp_tx, resp_rx) = std::sync::mpsc::channel();
+                                        let _ = tx.send(TransferProgressUpdate::PromptError {
+                                            queue_id,
+                                            filename: filename.clone(),
+                                            src: task.source_display.clone(),
+                                            target: task.target_display.clone(),
+                                            error: err_str.clone(),
+                                            resp_tx,
+                                        });
+
+                                        let action = resp_rx.recv().unwrap_or(TransferErrorAction::Cancel);
+                                        match action {
+                                            TransferErrorAction::Retry => {
+                                                // Loop again to retry transferring this task
+                                                continue;
+                                            }
+                                            TransferErrorAction::Skip => {
+                                                let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
+                                                {
+                                                    let mut p = pause_lock.lock().unwrap();
+                                                    *p = false;
+                                                    pause_cvar.notify_all();
+                                                }
+                                                break;
+                                            }
+                                            TransferErrorAction::SkipAll => {
+                                                skip_all_errors.store(true, std::sync::atomic::Ordering::SeqCst);
+                                                let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
+                                                {
+                                                    let mut p = pause_lock.lock().unwrap();
+                                                    *p = false;
+                                                    pause_cvar.notify_all();
+                                                }
+                                                break;
+                                            }
+                                            TransferErrorAction::Cancel => {
+                                                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                                                {
+                                                    let mut guard = work_state.lock().unwrap();
+                                                    guard.queue.clear();
+                                                    guard.pending_scans = 0;
+                                                    work_cvar.notify_all();
+                                                }
+                                                let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
+                                                {
+                                                    let mut p = pause_lock.lock().unwrap();
+                                                    *p = false;
+                                                    pause_cvar.notify_all();
+                                                }
+                                                break;
+                                            }
+                                        }
                                     } else {
-                                        copy_local_item_with_progress(src, dest, &mut on_prog).map(|_| ()).map_err(|e| e.to_string())
-                                    }
-                                }
-                            };
-
-                            if let Err(err_str) = res {
-                                let _ = tx.send(TransferProgressUpdate::Log {
-                                    kind: ServerLogKind::Error,
-                                    message: format!("Chyba přenosu {}: {}", filename, err_str),
-                                });
-
-                                if skip_all_errors.load(std::sync::atomic::Ordering::SeqCst) {
-                                    let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
-                                    break;
-                                }
-
-                                // Stop other workers from picking up new tasks while user decides
-                                {
-                                    let mut p = pause_lock.lock().unwrap();
-                                    *p = true;
-                                }
-
-                                let (resp_tx, resp_rx) = std::sync::mpsc::channel();
-                                let _ = tx.send(TransferProgressUpdate::PromptError {
-                                    queue_id,
-                                    filename: filename.clone(),
-                                    src: task.source_display.clone(),
-                                    target: task.target_display.clone(),
-                                    error: err_str.clone(),
-                                    resp_tx,
-                                });
-
-                                let action = resp_rx.recv().unwrap_or(TransferErrorAction::Cancel);
-                                match action {
-                                    TransferErrorAction::Retry => {
-                                        // Loop again to retry transferring this task
-                                        continue;
-                                    }
-                                    TransferErrorAction::Skip => {
-                                        let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
+                                        let _ = tx.send(TransferProgressUpdate::Log {
+                                            kind: ServerLogKind::Response,
+                                            message: format!("226 Přenos dokončen: {}", filename),
+                                        });
+                                        let _ = tx.send(TransferProgressUpdate::ItemDone {
+                                            queue_id,
+                                            size_bytes: task_size,
+                                        });
+                                        // If unpausing after successful retry
                                         {
                                             let mut p = pause_lock.lock().unwrap();
-                                            *p = false;
-                                            pause_cvar.notify_all();
-                                        }
-                                        break;
-                                    }
-                                    TransferErrorAction::SkipAll => {
-                                        skip_all_errors.store(true, std::sync::atomic::Ordering::SeqCst);
-                                        let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
-                                        {
-                                            let mut p = pause_lock.lock().unwrap();
-                                            *p = false;
-                                            pause_cvar.notify_all();
-                                        }
-                                        break;
-                                    }
-                                    TransferErrorAction::Cancel => {
-                                        cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
-                                        {
-                                            let mut guard = q.lock().unwrap();
-                                            guard.clear();
-                                        }
-                                        let _ = tx.send(TransferProgressUpdate::ItemFailed { queue_id, error: err_str });
-                                        {
-                                            let mut p = pause_lock.lock().unwrap();
-                                            *p = false;
-                                            pause_cvar.notify_all();
+                                            if *p {
+                                                *p = false;
+                                                pause_cvar.notify_all();
+                                            }
                                         }
                                         break;
                                     }
                                 }
-                            } else {
-                                let _ = tx.send(TransferProgressUpdate::Log {
-                                    kind: ServerLogKind::Response,
-                                    message: format!("226 Přenos dokončen: {}", filename),
-                                });
-                                let _ = tx.send(TransferProgressUpdate::ItemDone {
-                                    queue_id,
-                                    size_bytes: task_size,
-                                });
-                                // If unpausing after successful retry
-                                {
-                                    let mut p = pause_lock.lock().unwrap();
-                                    if *p {
-                                        *p = false;
-                                        pause_cvar.notify_all();
-                                    }
-                                }
-                                break;
                             }
                         }
                     }
@@ -2624,43 +2909,51 @@ impl RusterView {
             let mut cx = cx.clone();
             async move {
                 loop {
-                    let mut has_update = false;
-                    let mut finished = false;
-
+                    let mut batch_msgs = Vec::new();
                     while let Ok(msg) = rx.try_recv() {
-                        has_update = true;
-                        let _ = this.update(&mut cx, |view, _| {
+                        batch_msgs.push(msg);
+                        if batch_msgs.len() >= 2000 {
+                            break;
+                        }
+                    }
+
+                    let mut finished = false;
+                    if !batch_msgs.is_empty() {
+                        let _ = this.update(&mut cx, |view, cx| {
                             if cancel_signal_ui.load(std::sync::atomic::Ordering::SeqCst) {
                                 view.transfer_queue.clear();
+                                view.batch_scan_state.clear();
                                 view.active_transfer = None;
                                 return;
                             }
-                            match msg {
-                                TransferProgressUpdate::BatchInitialized { total_items, total_bytes } => {
-                                    if let Some(t) = &mut view.active_transfer {
-                                        t.total_items = total_items;
-                                        t.total_bytes = total_bytes;
+
+                            // Coalesce multiple Progress messages for the same queue_id in this tick
+                            let mut latest_progress: std::collections::HashMap<usize, (u64, u64, f64, Option<u64>)> = std::collections::HashMap::new();
+                            let mut non_progress_msgs = Vec::with_capacity(batch_msgs.len());
+                            for msg in batch_msgs {
+                                match msg {
+                                    TransferProgressUpdate::Progress { queue_id, bytes_transferred, total_bytes, speed_mbps, eta_seconds } => {
+                                        latest_progress.insert(queue_id, (bytes_transferred, total_bytes, speed_mbps, eta_seconds));
                                     }
+                                    other => non_progress_msgs.push(other),
                                 }
-                                TransferProgressUpdate::ItemStarted { filename, src, target, size_bytes, queue_id } => {
-                                    if let Some(t) = &mut view.active_transfer {
-                                        t.current_filename = filename.clone();
-                                        t.source_path = src;
-                                        t.target_path = target;
-                                        t.file_bytes_transferred = 0;
-                                        t.file_bytes_total = size_bytes;
-                                    }
-                                    if let Some(q) = view.transfer_queue.iter_mut().find(|q| q.id == queue_id) {
-                                        q.status = TransferStatus::Transferring;
-                                    }
+                            }
+
+                            // Build quick id -> index map if we have updates to apply
+                            let mut id_to_idx: std::collections::HashMap<usize, usize> =
+                                std::collections::HashMap::with_capacity(view.transfer_queue.len());
+                            for (idx, q) in view.transfer_queue.iter().enumerate() {
+                                id_to_idx.insert(q.id, idx);
+                            }
+
+                            for (queue_id, (bytes_transferred, total_bytes, speed_mbps, eta_seconds)) in latest_progress {
+                                if let Some(t) = &mut view.active_transfer {
+                                    t.speed_mbps = speed_mbps;
+                                    t.eta_seconds = eta_seconds;
+                                    t.file_bytes_transferred = bytes_transferred;
                                 }
-                                TransferProgressUpdate::Progress { queue_id, bytes_transferred, total_bytes, speed_mbps, eta_seconds } => {
-                                    if let Some(t) = &mut view.active_transfer {
-                                        t.speed_mbps = speed_mbps;
-                                        t.eta_seconds = eta_seconds;
-                                        t.file_bytes_transferred = bytes_transferred;
-                                    }
-                                    if let Some(q) = view.transfer_queue.iter_mut().find(|q| q.id == queue_id) {
+                                if let Some(&idx) = id_to_idx.get(&queue_id) {
+                                    if let Some(q) = view.transfer_queue.get_mut(idx) {
                                         q.transferred_bytes = bytes_transferred;
                                         if total_bytes > 0 && (q.size_bytes == 0 || q.size_bytes < total_bytes) {
                                             q.size_bytes = total_bytes;
@@ -2669,94 +2962,166 @@ impl RusterView {
                                         q.status = TransferStatus::Transferring;
                                     }
                                 }
-                                TransferProgressUpdate::ItemDone { queue_id, size_bytes } => {
-                                    if let Some(q) = view.transfer_queue.iter_mut().find(|q| q.id == queue_id) {
-                                        q.status = TransferStatus::Completed;
-                                        let final_sz = if q.size_bytes > 0 {
-                                            q.size_bytes
-                                        } else if size_bytes > 0 {
-                                            size_bytes
+                            }
+
+                            let mut any_item_done = false;
+                            for msg in non_progress_msgs {
+                                match msg {
+                                    TransferProgressUpdate::BatchInitialized { total_items, total_bytes } => {
+                                        if let Some(t) = &mut view.active_transfer {
+                                            t.total_items = total_items;
+                                            t.total_bytes = total_bytes;
+                                            t.is_scanning = false;
+                                        }
+                                    }
+                                    TransferProgressUpdate::ScanProgress {
+                                        batch_id: scan_batch_id,
+                                        is_scanning,
+                                        current_path,
+                                        dirs_scanned,
+                                        files_found,
+                                        bytes_found,
+                                    } => {
+                                        if is_scanning {
+                                            view.batch_scan_state.insert(
+                                                scan_batch_id,
+                                                BatchScanState {
+                                                    is_scanning,
+                                                    current_path,
+                                                    dirs_scanned,
+                                                    files_found,
+                                                    bytes_found,
+                                                },
+                                            );
                                         } else {
-                                            q.transferred_bytes
-                                        };
-                                        q.size_bytes = final_sz;
-                                        q.transferred_bytes = final_sz;
-                                    }
-                                    check_and_mark_completed_parents(&mut view.transfer_queue);
-                                    if let Some(t) = &mut view.active_transfer {
-                                        t.total_bytes_transferred += size_bytes;
-                                    }
-                                }
-                                TransferProgressUpdate::ItemFailed { queue_id, error } => {
-                                    if let Some(q) = view.transfer_queue.iter_mut().find(|q| q.id == queue_id) {
-                                        q.status = TransferStatus::Failed;
-                                    }
-                                    if let Some(t) = &mut view.active_transfer {
-                                        t.error_message = Some(error);
-                                    }
-                                }
-                                TransferProgressUpdate::PromptError { queue_id, filename, src, target, error, resp_tx } => {
-                                    if let Some(t) = &mut view.active_transfer {
-                                        t.error_message = Some(error.clone());
-                                    }
-                                    view.transfer_error_prompt = Some(TransferErrorPromptState {
-                                        queue_id,
-                                        filename,
-                                        source: src,
-                                        target,
-                                        error,
-                                        resp_tx,
-                                    });
-                                    view.active_modal = ActiveModal::TransferError;
-                                }
-                                TransferProgressUpdate::DiscoveredItems { items } => {
-                                    for it in &items {
-                                        if it.is_dir {
-                                            view.expanded_folders.insert(it.id);
+                                            view.batch_scan_state.remove(&scan_batch_id);
                                         }
-                                        if let Some(pid) = it.parent_id {
-                                            view.expanded_folders.insert(pid);
+                                        if let Some(t) = &mut view.active_transfer {
+                                            t.is_scanning = is_scanning;
+                                            t.total_items = files_found;
+                                            t.total_bytes = bytes_found;
                                         }
                                     }
-                                    view.transfer_queue.extend(items);
-                                }
-                                TransferProgressUpdate::Log { kind, message } => {
-                                    view.log_server(kind, message);
-                                }
-                                TransferProgressUpdate::AllFinished => {
-                                    finished = true;
+                                    TransferProgressUpdate::ItemStarted { filename, src, target, size_bytes, queue_id } => {
+                                        if let Some(t) = &mut view.active_transfer {
+                                            t.current_filename = filename.clone();
+                                            t.source_path = src;
+                                            t.target_path = target;
+                                            t.file_bytes_transferred = 0;
+                                            t.file_bytes_total = size_bytes;
+                                        }
+                                        if let Some(&idx) = id_to_idx.get(&queue_id) {
+                                            if let Some(q) = view.transfer_queue.get_mut(idx) {
+                                                q.status = TransferStatus::Transferring;
+                                            }
+                                        }
+                                    }
+                                    TransferProgressUpdate::Progress { .. } => {}
+                                    TransferProgressUpdate::ItemDone { queue_id, size_bytes } => {
+                                        if let Some(&idx) = id_to_idx.get(&queue_id) {
+                                            if let Some(q) = view.transfer_queue.get_mut(idx) {
+                                                q.status = TransferStatus::Completed;
+                                                let final_sz = if q.size_bytes > 0 {
+                                                    q.size_bytes
+                                                } else if size_bytes > 0 {
+                                                    size_bytes
+                                                } else {
+                                                    q.transferred_bytes
+                                                };
+                                                q.size_bytes = final_sz;
+                                                q.transferred_bytes = final_sz;
+                                            }
+                                        }
+                                        any_item_done = true;
+                                        if let Some(t) = &mut view.active_transfer {
+                                            t.total_bytes_transferred += size_bytes;
+                                        }
+                                    }
+                                    TransferProgressUpdate::ItemFailed { queue_id, error } => {
+                                        if let Some(&idx) = id_to_idx.get(&queue_id) {
+                                            if let Some(q) = view.transfer_queue.get_mut(idx) {
+                                                q.status = TransferStatus::Failed;
+                                            }
+                                        }
+                                        if let Some(t) = &mut view.active_transfer {
+                                            t.error_message = Some(error);
+                                        }
+                                    }
+                                    TransferProgressUpdate::PromptError { queue_id, filename, src, target, error, resp_tx } => {
+                                        if let Some(t) = &mut view.active_transfer {
+                                            t.error_message = Some(error.clone());
+                                        }
+                                        view.transfer_error_prompt = Some(TransferErrorPromptState {
+                                            queue_id,
+                                            filename,
+                                            source: src,
+                                            target,
+                                            error,
+                                            resp_tx,
+                                        });
+                                        view.active_modal = ActiveModal::TransferError;
+                                    }
+                                    TransferProgressUpdate::PromptOverwrite { queue_id, filename, src, target, remote_size, local_size, resp_tx } => {
+                                        view.transfer_overwrite_prompt = Some(TransferOverwritePromptState {
+                                            queue_id,
+                                            filename,
+                                            source: src,
+                                            target,
+                                            remote_size,
+                                            local_size,
+                                            resp_tx,
+                                        });
+                                        view.active_modal = ActiveModal::TransferOverwrite;
+                                    }
+                                    TransferProgressUpdate::DiscoveredItems { items } => {
+                                        let base_idx = view.transfer_queue.len();
+                                        for (offset, it) in items.iter().enumerate() {
+                                            id_to_idx.insert(it.id, base_idx + offset);
+                                        }
+                                        view.transfer_queue.extend(items);
+                                    }
+                                    TransferProgressUpdate::Log { kind, message } => {
+                                        view.log_server(kind, message);
+                                    }
+                                    TransferProgressUpdate::AllFinished => {
+                                        finished = true;
+                                    }
                                 }
                             }
-                        });
-                    }
 
-                    if has_update {
-                        let _ = this.update(&mut cx, |_, cx| cx.notify());
+                            if any_item_done {
+                                check_and_mark_completed_parents(&mut view.transfer_queue);
+                            }
+
+                            if finished {
+                                view.transfer_cancel_signal = None;
+                                view.batch_scan_state.clear();
+                                if cancel_signal_ui.load(std::sync::atomic::Ordering::SeqCst) {
+                                    view.transfer_queue.clear();
+                                    view.active_transfer = None;
+                                    view.show_queue = false;
+                                } else {
+                                    check_and_mark_completed_parents(&mut view.transfer_queue);
+                                    if let Some(t) = &mut view.active_transfer {
+                                        t.is_scanning = false;
+                                        t.is_completed = true;
+                                        t.file_bytes_transferred = t.file_bytes_total;
+                                    }
+                                    view.transfer_queue.retain(|q| q.status != TransferStatus::Completed);
+                                    if view.transfer_queue.is_empty() {
+                                        view.active_transfer = None;
+                                        view.show_queue = false;
+                                    }
+                                }
+                                view.reload_local();
+                                view.reload_right();
+                            }
+
+                            cx.notify();
+                        });
                     }
 
                     if finished {
-                        let _ = this.update(&mut cx, |view, cx| {
-                            view.transfer_cancel_signal = None;
-                            if cancel_signal_ui.load(std::sync::atomic::Ordering::SeqCst) {
-                                view.transfer_queue.clear();
-                                view.active_transfer = None;
-                                view.show_queue = false;
-                            } else {
-                                check_and_mark_completed_parents(&mut view.transfer_queue);
-                                if let Some(t) = &mut view.active_transfer {
-                                    t.is_completed = true;
-                                    t.file_bytes_transferred = t.file_bytes_total;
-                                }
-                                view.transfer_queue.retain(|q| q.status != TransferStatus::Completed);
-                                if view.transfer_queue.is_empty() {
-                                    view.active_transfer = None;
-                                    view.show_queue = false;
-                                }
-                            }
-                            view.reload_local();
-                            view.reload_right();
-                            cx.notify();
-                        });
                         break;
                     }
 
@@ -2773,10 +3138,17 @@ impl RusterView {
         if let Some(prompt) = self.transfer_error_prompt.take() {
             let _ = prompt.resp_tx.send(TransferErrorAction::Cancel);
         }
+        if let Some(prompt) = self.transfer_overwrite_prompt.take() {
+            let _ = prompt.resp_tx.send(OverwriteAction::Cancel);
+        }
         self.transfer_queue.clear();
+        self.batch_scan_state.clear();
         self.active_transfer = None;
         self.show_queue = false;
-        if self.active_modal == ActiveModal::TransferProgress || self.active_modal == ActiveModal::TransferError {
+        if self.active_modal == ActiveModal::TransferProgress
+            || self.active_modal == ActiveModal::TransferError
+            || self.active_modal == ActiveModal::TransferOverwrite
+        {
             self.active_modal = ActiveModal::None;
         }
         self.reload_local();
@@ -2788,6 +3160,22 @@ impl RusterView {
         self.active_transfer.as_ref().is_some_and(|t| !t.is_completed)
             || self.transfer_cancel_signal.is_some()
             || self.transfer_queue.iter().any(|i| i.status == TransferStatus::Transferring || i.status == TransferStatus::Queued)
+    }
+
+    pub(crate) fn handle_transfer_overwrite_action(
+        &mut self,
+        action: OverwriteAction,
+        cx: &mut Context<Self>,
+    ) {
+        if action == OverwriteAction::Cancel {
+            self.cancel_all_transfers(cx);
+            return;
+        }
+        if let Some(prompt) = self.transfer_overwrite_prompt.take() {
+            let _ = prompt.resp_tx.send(action);
+        }
+        self.active_modal = ActiveModal::None;
+        cx.notify();
     }
 
     pub(crate) fn handle_transfer_error_action(
@@ -5504,6 +5892,23 @@ impl RusterView {
     }
 
     pub(crate) fn disconnect_active_session(&mut self, cx: &mut Context<Self>) {
+        if self.sessions.is_empty() {
+            self.session_dropdown_open = false;
+            return;
+        }
+        if self.is_transfer_in_progress() {
+            self.session_dropdown_open = false;
+            self.active_modal = ActiveModal::DisconnectConfirm;
+            cx.notify();
+            return;
+        }
+        self.perform_disconnect_active_session(cx);
+    }
+
+    pub(crate) fn perform_disconnect_active_session(&mut self, cx: &mut Context<Self>) {
+        if self.is_transfer_in_progress() {
+            self.cancel_all_transfers(cx);
+        }
         if !self.sessions.is_empty() {
             let session = self.sessions.remove(self.active_session_idx);
             let session_id = session.id;
@@ -7073,6 +7478,16 @@ impl Render for RusterView {
                 } else {
                     el
                 }
+            })
+            .when(self.active_modal == ActiveModal::TransferOverwrite, |el| {
+                if let Some(prompt) = self.transfer_overwrite_prompt.clone() {
+                    el.child(self.render_transfer_overwrite_modal(prompt, cx))
+                } else {
+                    el
+                }
+            })
+            .when(self.active_modal == ActiveModal::DisconnectConfirm, |el| {
+                el.child(self.render_disconnect_confirm_modal(cx))
             })
             .when(self.active_modal == ActiveModal::Settings, |el| {
                 el.child(self.render_settings_modal(cx))
