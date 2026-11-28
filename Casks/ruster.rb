@@ -1,6 +1,6 @@
 cask "ruster" do
-  version "0.4.14"
-  sha256 "fb54178cc9acfe0a90ea02dc9762aab8e5754ef5c952a48df525781b96ea60c4"
+  version "0.4.15"
+  sha256 "4bff6042bf3fd935ef9b7981e346a8d4b87f1b5dc9b17ea519b42e93b5d612ec"
 
   url "https://github.com/profectus/Ruster/releases/download/v#{version}/Ruster.zip"
   name "Ruster"
