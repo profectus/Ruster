@@ -49,6 +49,7 @@ pub struct DraggedFileItem {
     pub source_pane: ActivePane,
     pub entries: Vec<FileEntry>,
     pub position: Point<gpui::Pixels>,
+    pub hidden: bool,
 }
 
 impl DraggedFileItem {
@@ -57,6 +58,7 @@ impl DraggedFileItem {
             source_pane,
             entries,
             position: Point::default(),
+            hidden: false,
         }
     }
 
@@ -64,10 +66,18 @@ impl DraggedFileItem {
         self.position = pos;
         self
     }
+
+    pub fn hidden_pill(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
 }
 
 impl Render for DraggedFileItem {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.hidden {
+            return div().into_any_element();
+        }
         let label = if self.entries.len() == 1 {
             self.entries.first().map(|e| e.name.clone()).unwrap_or_default()
         } else {
@@ -93,6 +103,7 @@ impl Render for DraggedFileItem {
                     .child(render_icon("icons/file.svg", 13.0, 0xffffff))
                     .child(label),
             )
+            .into_any_element()
     }
 }
 
@@ -142,6 +153,7 @@ pub struct RusterView {
     pub(crate) local_entries: Vec<FileEntry>,
     pub(crate) local_tree: Vec<TreeNode>,
     pub(crate) local_selected: usize,
+    pub(crate) shift_anchor_local: Option<usize>,
     pub(crate) local_sort_col: SortColumn,
     pub(crate) local_sort_asc: bool,
 
@@ -149,6 +161,7 @@ pub struct RusterView {
     pub(crate) right_entries: Vec<FileEntry>,
     pub(crate) right_tree: Vec<TreeNode>,
     pub(crate) right_selected: usize,
+    pub(crate) shift_anchor_remote: Option<usize>,
 
     pub(crate) remote_flash: Option<PaneFlash>,
     pub(crate) remote_flash_id: usize,
@@ -497,6 +510,7 @@ impl RusterView {
             local_entries,
             local_tree,
             local_selected: local_initial_idx,
+            shift_anchor_local: None,
             local_sort_col: SortColumn::Name,
             local_sort_asc: true,
 
@@ -504,6 +518,7 @@ impl RusterView {
             right_entries,
             right_tree,
             right_selected: right_initial_idx,
+            shift_anchor_remote: None,
 
             remote_flash: None,
             remote_flash_id: 0,
@@ -1215,6 +1230,7 @@ impl RusterView {
     pub(crate) fn move_selection(&mut self, delta: isize) {
         match self.active_pane {
             ActivePane::Local => {
+                self.shift_anchor_local = None;
                 for e in &mut self.local_entries {
                     e.selected = false;
                 }
@@ -1237,6 +1253,7 @@ impl RusterView {
                 self.local_scroll.scroll_to_item(next_pos, ScrollStrategy::Top);
             }
             ActivePane::Remote => {
+                self.shift_anchor_remote = None;
                 let visible = self.filtered_remote_indices();
                 if visible.is_empty() {
                     return;
@@ -1470,79 +1487,48 @@ impl RusterView {
         match self.active_pane {
             ActivePane::Local => {
                 let visible = self.filtered_local_indices();
-                if visible.is_empty() {
-                    return;
+                if let Some(next_pos) = apply_shift_range_step(
+                    &mut self.local_entries,
+                    &visible,
+                    &mut self.local_selected,
+                    &mut self.shift_anchor_local,
+                    direction,
+                ) {
+                    self.local_scroll.scroll_to_item(next_pos, ScrollStrategy::Top);
                 }
-                if let Some(e) = self.local_entries.get_mut(self.local_selected) {
-                    if e.name != ".." {
-                        e.selected = true;
-                    }
-                }
-                let current_pos = visible.iter().position(|&idx| idx == self.local_selected);
-                let next_pos = match current_pos {
-                    Some(pos) => (pos as isize + direction).clamp(0, visible.len() as isize - 1) as usize,
-                    None => if direction > 0 { 0 } else { visible.len() - 1 },
-                };
-                let next_idx = visible[next_pos];
-                self.local_selected = next_idx;
-                if let Some(e) = self.local_entries.get_mut(next_idx) {
-                    if e.name != ".." {
-                        e.selected = true;
-                    }
-                }
-                self.local_scroll.scroll_to_item(next_pos, ScrollStrategy::Top);
             }
             ActivePane::Remote => {
+                self.shift_anchor_remote = None;
                 let visible = self.filtered_remote_indices();
-                if visible.is_empty() {
-                    return;
-                }
                 if self.sessions.is_empty() {
-                    if let Some(e) = self.right_entries.get_mut(self.right_selected) {
-                        if e.name != ".." {
-                            e.selected = true;
-                        }
+                    if let Some(next_pos) = apply_shift_range_step(
+                        &mut self.right_entries,
+                        &visible,
+                        &mut self.right_selected,
+                        &mut self.shift_anchor_remote,
+                        direction,
+                    ) {
+                        self.remote_scroll.scroll_to_item(next_pos, ScrollStrategy::Top);
                     }
-                    let current_pos = visible.iter().position(|&idx| idx == self.right_selected);
-                    let next_pos = match current_pos {
-                        Some(pos) => (pos as isize + direction).clamp(0, visible.len() as isize - 1) as usize,
-                        None => if direction > 0 { 0 } else { visible.len() - 1 },
-                    };
-                    let next_idx = visible[next_pos];
-                    self.right_selected = next_idx;
-                    if let Some(e) = self.right_entries.get_mut(next_idx) {
-                        if e.name != ".." {
-                            e.selected = true;
-                        }
-                    }
-                    self.remote_scroll.scroll_to_item(next_pos, ScrollStrategy::Top);
                 } else if let Some(s) = self.sessions.get_mut(self.active_session_idx) {
-                    if let Some(e) = s.entries.get_mut(s.selected_index) {
-                        if e.name != ".." {
-                            e.selected = true;
-                        }
+                    if let Some(next_pos) = apply_shift_range_step(
+                        &mut s.entries,
+                        &visible,
+                        &mut s.selected_index,
+                        &mut self.shift_anchor_remote,
+                        direction,
+                    ) {
+                        self.remote_scroll.scroll_to_item(next_pos, ScrollStrategy::Top);
                     }
-                    let current_pos = visible.iter().position(|&idx| idx == s.selected_index);
-                    let next_pos = match current_pos {
-                        Some(pos) => (pos as isize + direction).clamp(0, visible.len() as isize - 1) as usize,
-                        None => if direction > 0 { 0 } else { visible.len() - 1 },
-                    };
-                    let next_idx = visible[next_pos];
-                    s.selected_index = next_idx;
-                    if let Some(e) = s.entries.get_mut(next_idx) {
-                        if e.name != ".." {
-                            e.selected = true;
-                        }
-                    }
-                    self.remote_scroll.scroll_to_item(next_pos, ScrollStrategy::Top);
                 }
             }
         }
     }
 
     pub(crate) fn select_range_local(&mut self, target_idx: usize) {
-        let start = self.local_selected.min(target_idx);
-        let end = self.local_selected.max(target_idx);
+        let anchor = *self.shift_anchor_local.get_or_insert(self.local_selected);
+        let start = anchor.min(target_idx);
+        let end = anchor.max(target_idx);
         for (i, e) in self.local_entries.iter_mut().enumerate() {
             if i >= start && i <= end && e.name != ".." {
                 e.selected = true;
@@ -1555,8 +1541,9 @@ impl RusterView {
 
     pub(crate) fn select_range_remote(&mut self, target_idx: usize) {
         if self.sessions.is_empty() {
-            let start = self.right_selected.min(target_idx);
-            let end = self.right_selected.max(target_idx);
+            let anchor = *self.shift_anchor_remote.get_or_insert(self.right_selected);
+            let start = anchor.min(target_idx);
+            let end = anchor.max(target_idx);
             for (i, e) in self.right_entries.iter_mut().enumerate() {
                 if i >= start && i <= end && e.name != ".." {
                     e.selected = true;
@@ -2013,6 +2000,112 @@ impl RusterView {
         }
 
         self.dispatch_transfer_tasks(tasks, direction, batch_id, cx);
+    }
+
+    pub(crate) fn handle_external_paths_drop(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        target_pane: ActivePane,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((source_pane, entries)) = crate::drag_macos::take_active_internal_drag() {
+            if source_pane != target_pane {
+                self.copy_items(entries, source_pane, false, cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        let mut entries = Vec::new();
+        for p in paths.paths() {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(p).ok();
+            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let is_symlink = meta
+                .as_ref()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            let size = meta
+                .as_ref()
+                .map(|m| if m.is_dir() { 0 } else { m.len() })
+                .unwrap_or(0);
+            entries.push(FileEntry {
+                name,
+                path: p.to_string_lossy().to_string(),
+                is_dir,
+                is_symlink,
+                size,
+                modified: String::new(),
+                modified_ts: 0,
+                created: None,
+                permissions_str: String::new(),
+                octal_mode: 0,
+                owner: String::new(),
+                selected: false,
+                space_marked: false,
+                calculating_size: false,
+                calculated_dir_size: None,
+            });
+        }
+
+        if entries.is_empty() {
+            return;
+        }
+
+        match target_pane {
+            ActivePane::Remote => {
+                self.copy_items(entries, ActivePane::Local, false, cx);
+            }
+            ActivePane::Local => {
+                let batch_id = self.next_batch_id;
+                self.next_batch_id += 1;
+                let mut tasks = Vec::new();
+                for entry in &entries {
+                    let qid = self.next_transfer_id;
+                    self.next_transfer_id += 1;
+                    let src = PathBuf::from(&entry.path);
+                    let dest = self.local_dir.join(&entry.name);
+                    if src == dest {
+                        continue;
+                    }
+                    self.transfer_queue.push(TransferQueueItem {
+                        id: qid,
+                        batch_id,
+                        filename: entry.name.clone(),
+                        source_path: entry.path.clone(),
+                        target_path: dest.to_string_lossy().to_string(),
+                        direction: TransferDirection::Download,
+                        protocol: Protocol::Sftp,
+                        size_bytes: if entry.is_dir { 0 } else { entry.size },
+                        transferred_bytes: 0,
+                        speed_mbps: 0.0,
+                        status: TransferStatus::Queued,
+                        is_dir: entry.is_dir,
+                        parent_id: None,
+                    });
+                    tasks.push(TransferTask {
+                        queue_id: qid,
+                        filename: entry.name.clone(),
+                        source_display: entry.path.clone(),
+                        target_display: dest.to_string_lossy().to_string(),
+                        size_bytes: entry.size,
+                        kind: TransferKind::Local {
+                            src,
+                            dest,
+                            remove_source: false,
+                        },
+                    });
+                }
+                self.dispatch_transfer_tasks(tasks, TransferDirection::Download, batch_id, cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn dispatch_transfer_tasks(
@@ -7061,6 +7154,12 @@ impl RusterView {
 
 impl Render for RusterView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::drag_macos::take_needs_refresh_after_drag() {
+            self.reload_local();
+            if self.sessions.is_empty() {
+                self.reload_right();
+            }
+        }
         if !window.is_fullscreen() {
             let cur_size = window.viewport_size();
             let cur_w: f32 = cur_size.width.into();
@@ -7588,5 +7687,119 @@ fn pick_application_prompt_macos() -> Option<PathBuf> {
         }
         None
     })
+}
+
+/// Extends or shrinks a Shift+Arrow selection range relative to `anchor`,
+/// deselecting items when stepping back toward the anchor.
+fn apply_shift_range_step(
+    entries: &mut [FileEntry],
+    visible: &[usize],
+    selected: &mut usize,
+    anchor: &mut Option<usize>,
+    direction: isize,
+) -> Option<usize> {
+    if visible.is_empty() {
+        return None;
+    }
+    let prev_idx = *selected;
+    let current_pos = visible.iter().position(|&idx| idx == prev_idx);
+    let anchor_idx = *anchor.get_or_insert(prev_idx);
+    let anchor_pos = visible
+        .iter()
+        .position(|&idx| idx == anchor_idx)
+        .unwrap_or_else(|| current_pos.unwrap_or(0));
+
+    let next_pos = match current_pos {
+        Some(pos) => (pos as isize + direction).clamp(0, visible.len() as isize - 1) as usize,
+        None => {
+            if direction > 0 {
+                0
+            } else {
+                visible.len() - 1
+            }
+        }
+    };
+    let next_idx = visible[next_pos];
+
+    if let Some(prev_pos) = current_pos {
+        let prev_dist = prev_pos.abs_diff(anchor_pos);
+        let next_dist = next_pos.abs_diff(anchor_pos);
+        if next_dist < prev_dist {
+            if let Some(e) = entries.get_mut(prev_idx) {
+                e.selected = false;
+            }
+        } else {
+            if let Some(e) = entries.get_mut(prev_idx) {
+                if e.name != ".." {
+                    e.selected = true;
+                }
+            }
+        }
+    }
+
+    if let Some(e) = entries.get_mut(next_idx) {
+        if e.name != ".." {
+            e.selected = true;
+        }
+    }
+
+    *selected = next_idx;
+    Some(next_pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_entry(name: &str) -> FileEntry {
+        FileEntry {
+            name: name.to_string(),
+            path: format!("/tmp/{}", name),
+            is_dir: false,
+            is_symlink: false,
+            size: 0,
+            modified: String::new(),
+            modified_ts: 0,
+            created: None,
+            permissions_str: String::new(),
+            octal_mode: 0,
+            owner: String::new(),
+            selected: false,
+            space_marked: false,
+            calculating_size: false,
+            calculated_dir_size: None,
+        }
+    }
+
+    #[test]
+    fn test_shift_range_step_selects_and_deselects_on_reverse() {
+        let mut entries = vec![
+            make_entry(".."),
+            make_entry("a"),
+            make_entry("b"),
+            make_entry("c"),
+            make_entry("d"),
+        ];
+        let visible = vec![0, 1, 2, 3, 4];
+        let mut selected = 1;
+        let mut anchor = None;
+        entries[1].selected = true;
+
+        // Shift+Down twice: selects 1, 2, 3
+        apply_shift_range_step(&mut entries, &visible, &mut selected, &mut anchor, 1);
+        apply_shift_range_step(&mut entries, &visible, &mut selected, &mut anchor, 1);
+        assert_eq!(selected, 3);
+        assert!(entries[1].selected && entries[2].selected && entries[3].selected);
+
+        // Shift+Up once: moves back to 2 and deselects 3
+        apply_shift_range_step(&mut entries, &visible, &mut selected, &mut anchor, -1);
+        assert_eq!(selected, 2);
+        assert!(entries[1].selected && entries[2].selected && !entries[3].selected);
+
+        // Shift+Up once more: moves back to anchor 1 and deselects 2
+        apply_shift_range_step(&mut entries, &visible, &mut selected, &mut anchor, -1);
+        assert_eq!(selected, 1);
+        assert!(entries[1].selected && !entries[2].selected && !entries[3].selected);
+    }
 }
 

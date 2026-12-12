@@ -1,6 +1,6 @@
 use gpui::{
-    div, prelude::*, px, rgb, rgba, uniform_list, Context, IntoElement,
-    MouseButton, MouseDownEvent,
+    div, prelude::*, px, rgb, rgba, uniform_list, App, Context, Entity, ExternalPaths,
+    IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Window,
 };
 use std::ops::Range;
 use std::path::PathBuf;
@@ -8,6 +8,39 @@ use crate::app::{ContextMenuState, DraggedFileItem, RusterView, ResizeColumnStat
 use crate::icons::{get_file_icon, render_icon};
 use crate::model::{sort_entries, ActiveModal, ActivePane, FileEntry, SortColumn};
 use crate::ui::helpers::FileTooltip;
+
+/// Starts a native macOS file drag session for real local filesystem paths,
+/// falling back to the internal GPUI drag pill for virtual/archive entries.
+fn start_native_or_internal_drag(
+    info: &DraggedFileItem,
+    pos: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<DraggedFileItem> {
+    let native_paths: Vec<PathBuf> = info
+        .entries
+        .iter()
+        .filter_map(|e| {
+            let p = PathBuf::from(&e.path);
+            if crate::archive::split_archive_path(&p).is_none() && p.exists() {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if !native_paths.is_empty()
+        && crate::drag_macos::start_file_drag(&native_paths, info.source_pane, info.entries.clone())
+    {
+        window.defer(cx, |window, cx| {
+            cx.stop_active_drag(window);
+        });
+        return cx.new(|_| info.clone().hidden_pill());
+    }
+
+    cx.new(|_| info.clone().position(pos))
+}
 
 impl RusterView {
     pub fn render_local_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -434,6 +467,9 @@ impl RusterView {
                                             this.copy_items(item.entries.clone(), item.source_pane, false, cx);
                                             cx.notify();
                                         }
+                                    }))
+                                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                        this.handle_external_paths_drop(paths, ActivePane::Local, cx);
                                     }))
                                     .child(
                                         uniform_list(
@@ -940,6 +976,9 @@ impl RusterView {
                                             cx.notify();
                                         }
                                     }))
+                                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                        this.handle_external_paths_drop(paths, ActivePane::Remote, cx);
+                                    }))
                                     .child(
                                         uniform_list(
                                             "right-local-file-list",
@@ -1372,6 +1411,9 @@ impl RusterView {
                                             cx.notify();
                                         }
                                     }))
+                                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                        this.handle_external_paths_drop(paths, ActivePane::Remote, cx);
+                                    }))
                                     .child(
                                         uniform_list(
                                             "remote-file-list",
@@ -1711,8 +1753,8 @@ impl RusterView {
                     })
                 })
                 .when(!is_overlay_open, |el| {
-                    el.on_drag(drag_payload, |info: &DraggedFileItem, pos, _, cx| {
-                        cx.new(|_| info.clone().position(pos))
+                    el.on_drag(drag_payload, |info: &DraggedFileItem, pos, window, cx| {
+                        start_native_or_internal_drag(info, pos, window, cx)
                     })
                 })
             })
@@ -1746,6 +1788,7 @@ impl RusterView {
                         if event.modifiers.shift {
                             this.select_range_local(idx);
                         } else if is_cmd {
+                            this.shift_anchor_local = None;
                             if let Some(e) = this.local_entries.get_mut(idx) {
                                 if e.name != ".." {
                                     e.selected = !e.selected;
@@ -1769,6 +1812,7 @@ impl RusterView {
                                 cx.open_with_system(&entry_path);
                             }
                         } else {
+                            this.shift_anchor_local = None;
                             let is_already_marked = this.local_entries.get(idx).map(|e| e.is_any_selected()).unwrap_or(false);
                             if is_already_marked {
                                 this.local_selected = idx;
@@ -1976,8 +2020,8 @@ impl RusterView {
                     })
                 })
                 .when(!is_overlay_open, |el| {
-                    el.on_drag(drag_payload, |info: &DraggedFileItem, pos, _, cx| {
-                        cx.new(|_| info.clone().position(pos))
+                    el.on_drag(drag_payload, |info: &DraggedFileItem, pos, window, cx| {
+                        start_native_or_internal_drag(info, pos, window, cx)
                     })
                 })
             })
@@ -2010,6 +2054,7 @@ impl RusterView {
                         if event.modifiers.shift {
                             this.select_range_remote(idx);
                         } else if is_cmd {
+                            this.shift_anchor_remote = None;
                             if let Some(e) = this.right_entries.get_mut(idx) {
                                 if e.name != ".." {
                                     e.selected = !e.selected;
@@ -2033,6 +2078,7 @@ impl RusterView {
                                 cx.open_with_system(&entry_path);
                             }
                         } else {
+                            this.shift_anchor_remote = None;
                             let is_already_marked = this.right_entries.get(idx).map(|e| e.is_any_selected()).unwrap_or(false);
                             if is_already_marked {
                                 this.right_selected = idx;
@@ -2282,6 +2328,7 @@ impl RusterView {
                         if event.modifiers.shift {
                             this.select_range_remote(idx);
                         } else if is_cmd {
+                            this.shift_anchor_remote = None;
                             if let Some(s) = this
                                 .sessions
                                 .get_mut(this.active_session_idx)
@@ -2308,6 +2355,7 @@ impl RusterView {
                                 }
                             }
                         } else {
+                            this.shift_anchor_remote = None;
                             if let Some(s) = this
                                 .sessions
                                 .get_mut(this.active_session_idx)

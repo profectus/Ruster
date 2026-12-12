@@ -13,6 +13,7 @@ mod ui;
 pub mod sync;
 pub mod update;
 pub mod disk_usage;
+pub mod drag_macos;
 pub mod importer;
 
 use gpui::{

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.16] - 2026-12-12
+
+### Added
+- **Native macOS Drag & Drop to External Applications**:
+  - Implemented native `NSDraggingSession` (`src/drag_macos.rs`) for dragging selected local files and folders from Ruster directly into Finder, Desktop, Mail, Terminal, or other macOS apps with system file icons.
+  - Added `ExternalPaths` drop handling on all pane containers to support dragging files from Finder into Ruster (including remote upload when connected) as well as between panes, with automatic local refresh after external move/trash operations.
+
+### Fixed
+- **Shift+Arrow Selection Deselection on Reverse**:
+  - Tracked anchor indices (`shift_anchor_local` / `shift_anchor_remote`) so holding `Shift` and stepping back with `ArrowUp` / `ArrowDown` toward the anchor deselects the stepped-back item instead of leaving it selected.
+
 ## [0.4.15] - 2026-11-28
 
 ### Added
