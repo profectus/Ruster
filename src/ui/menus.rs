@@ -145,7 +145,7 @@ impl RusterView {
                 "favorites-popover-right"
             })
             .absolute()
-            .top(px(34.0))
+            .top(px(60.0))
             .right(px(10.0))
             .w(px(280.0))
             .rounded(px(6.0))
@@ -364,6 +364,12 @@ impl RusterView {
         let x = menu.position.x.min(px(1040.0));
         let y = menu.position.y.min(px(580.0));
         let is_local = menu.pane == ActivePane::Local || (menu.pane == ActivePane::Remote && self.sessions.is_empty());
+        let is_remote_ssh = menu.pane == ActivePane::Remote
+            && self
+                .sessions
+                .get(self.active_session_idx)
+                .map(|s| matches!(s.protocol, crate::model::Protocol::Sftp | crate::model::Protocol::Scp))
+                .unwrap_or(false);
         let is_dir = match menu.pane {
             ActivePane::Local => self.local_entries.get(self.local_selected).map(|e| e.is_dir).unwrap_or(false),
             ActivePane::Remote => {
@@ -410,7 +416,17 @@ impl RusterView {
                 cx.notify();
             }))
             .when(!is_dir, |el| {
-                el.child(self.render_ctx_item("ctx-edit-in-editor", t.act_edit_in_editor(), cx, |this, cx| {
+                el.child(self.render_ctx_item("ctx-quick-look", t.quick_look(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.open_selected_file_preview(cx);
+                }))
+                .when(is_remote_ssh, |el| {
+                    el.child(self.render_ctx_item("ctx-live-tail", t.tail_follow_file(), cx, |this, cx| {
+                        this.context_menu = None;
+                        this.start_live_tail_for_selected_remote(cx);
+                    }))
+                })
+                .child(self.render_ctx_item("ctx-edit-in-editor", t.act_edit_in_editor(), cx, |this, cx| {
                     this.context_menu = None;
                     this.open_selected_item(cx);
                     cx.notify();
@@ -439,6 +455,16 @@ impl RusterView {
                 |this, cx| {
                     this.context_menu = None;
                     this.open_new_folder_modal();
+                    cx.notify();
+                },
+            ))
+            .child(self.render_ctx_item(
+                "ctx-symlink",
+                t.create_symlink(),
+                cx,
+                |this, cx| {
+                    this.context_menu = None;
+                    this.open_create_symlink_modal(cx);
                     cx.notify();
                 },
             ))
@@ -501,7 +527,7 @@ impl RusterView {
                             cx,
                             |this, cx| {
                                 this.context_menu = None;
-                                this.open_selected_in_terminal(cx);
+                                this.open_current_pane_in_terminal(cx);
                                 cx.notify();
                             },
                         ),
@@ -514,6 +540,21 @@ impl RusterView {
                             |this, cx| {
                                 this.context_menu = None;
                                 this.open_disk_usage_modal(cx);
+                                cx.notify();
+                            },
+                        ),
+                    )
+            })
+            .when(!is_local, |el| {
+                el.child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                    .child(
+                        self.render_ctx_item(
+                            "ctx-remote-terminal",
+                            t.open_in_terminal(),
+                            cx,
+                            |this, cx| {
+                                this.context_menu = None;
+                                this.open_current_pane_in_terminal(cx);
                                 cx.notify();
                             },
                         ),

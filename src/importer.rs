@@ -323,6 +323,8 @@ pub fn parse_winscp_content(content: &str) -> Vec<SavedSiteProfile> {
             Protocol::FtpsExplicit | Protocol::FtpsImplicit => 0x2563eb, // Blue
             Protocol::Sftp => 0x059669,         // Emerald
             Protocol::Scp => 0x7c3aed,          // Purple
+            Protocol::S3 => 0xea580c,           // Orange
+            Protocol::WebDav => 0x0891b2,       // Cyan
         };
 
         out.push(SavedSiteProfile {
@@ -337,6 +339,11 @@ pub fn parse_winscp_content(content: &str) -> Vec<SavedSiteProfile> {
             auth_type,
             env_color,
             max_connections: 2,
+            proxy_jump: String::new(),
+            ssh_key_path: String::new(),
+            s3_region: "us-east-1".to_string(),
+            s3_bucket: String::new(),
+            s3_path_style: false,
         });
     };
 
@@ -526,6 +533,8 @@ pub fn site_backup_to_profile(s: &RusterSiteBackup) -> SavedSiteProfile {
         "FTPS (Explicit)" | "FTPS Explicit" => Protocol::FtpsExplicit,
         "FTPS (Implicit)" | "FTPS Implicit" => Protocol::FtpsImplicit,
         "SCP" => Protocol::Scp,
+        "S3 / R2 / MinIO" | "S3" => Protocol::S3,
+        "WebDAV" | "DAV" => Protocol::WebDav,
         _ => Protocol::Sftp,
     };
 
@@ -541,6 +550,11 @@ pub fn site_backup_to_profile(s: &RusterSiteBackup) -> SavedSiteProfile {
         auth_type: s.auth_type.clone(),
         env_color: s.env_color,
         max_connections: s.max_connections.clamp(1, 10),
+        proxy_jump: String::new(),
+        ssh_key_path: String::new(),
+        s3_region: "us-east-1".to_string(),
+        s3_bucket: String::new(),
+        s3_path_style: false,
     }
 }
 
@@ -647,6 +661,11 @@ Windows Registry Editor Version 5.00
             auth_type: "Password".to_string(),
             env_color: 0x2563eb,
             max_connections: 2,
+            proxy_jump: String::new(),
+            ssh_key_path: String::new(),
+            s3_region: "us-east-1".to_string(),
+            s3_bucket: String::new(),
+            s3_path_style: false,
         }];
         let favorites = vec![PathBuf::from("/Users/test")];
         let options = ExportOptions::default();

@@ -15,6 +15,10 @@ pub mod update;
 pub mod disk_usage;
 pub mod drag_macos;
 pub mod importer;
+pub mod backup;
+pub mod cloud;
+pub mod macos_ext;
+pub mod ssh_control;
 
 use gpui::{
     actions, px, size, App, AppContext, Application, Bounds, KeyBinding, SharedString,

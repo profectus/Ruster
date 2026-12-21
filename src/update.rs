@@ -151,14 +151,48 @@ pub fn find_brew_binary() -> Option<PathBuf> {
     None
 }
 
+/// Validates that a URL is an HTTPS GitHub release asset download URL.
+/// Rejects non-HTTPS schemes, non-GitHub hosts, non-release paths, whitespace, and path traversal.
+pub fn validate_github_release_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("Download URL must not be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Download URL must not contain whitespace or control characters".to_string());
+    }
+    if !trimmed.starts_with("https://github.com/") {
+        return Err("Download URL must use HTTPS and point to github.com".to_string());
+    }
+    if !trimmed.contains("/releases/download/") {
+        return Err("Download URL must be a GitHub releases download URL".to_string());
+    }
+    if trimmed.contains("..") {
+        return Err("Download URL must not contain path traversal segments".to_string());
+    }
+    Ok(())
+}
+
+/// Builds the canonical GitHub release asset URL for a given version string.
+pub fn release_download_url(version: &str) -> String {
+    let clean = version.trim().trim_start_matches(['v', 'V']);
+    format!("https://github.com/profectus/ruster/releases/download/v{clean}/Ruster.zip")
+}
+
+/// Walks up from an executable path to locate the enclosing `.app` bundle directory, if any.
+pub fn detect_app_bundle_path(exe_path: &std::path::Path) -> Option<PathBuf> {
+    for ancestor in exe_path.ancestors() {
+        if ancestor.extension().and_then(|e| e.to_str()) == Some("app") {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
 pub fn locate_target_app() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
-        let mut curr = exe.as_path();
-        while let Some(parent) = curr.parent() {
-            if curr.extension().and_then(|e| e.to_str()) == Some("app") {
-                return curr.to_path_buf();
-            }
-            curr = parent;
+        if let Some(app_path) = detect_app_bundle_path(&exe) {
+            return app_path;
         }
     }
     let ruster_app = PathBuf::from("/Applications/Ruster.app");
@@ -170,6 +204,190 @@ pub fn locate_target_app() -> PathBuf {
         return legacy_app;
     }
     ruster_app
+}
+
+fn find_app_bundle_in_dir(dir: &std::path::Path) -> Option<PathBuf> {
+    let direct = dir.join("Ruster.app");
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let nested = path.join("Ruster.app");
+            if nested.is_dir() {
+                return Some(nested);
+            }
+        }
+    }
+    None
+}
+
+/// Downloads a release `.zip` from an HTTPS GitHub releases URL, extracts it with `ditto -xk`,
+/// and spawns a detached `/bin/sh` updater script that waits for the current PID to exit,
+/// atomically swaps the `.app` bundle (with `.bak` rollback on failure), clears quarantine,
+/// and relaunches via `open -a`.
+pub fn download_and_install_update(
+    download_url: &str,
+    progress_tx: Option<std::sync::mpsc::Sender<String>>,
+) -> Result<PathBuf, String> {
+    validate_github_release_url(download_url)?;
+
+    let report = |msg: &str| {
+        if let Some(ref tx) = progress_tx {
+            let _ = tx.send(msg.to_string());
+        }
+    };
+
+    let pid = std::process::id();
+    let tmp_dir = PathBuf::from(format!("/tmp/ruster_update_{pid}"));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("Failed to create temporary update directory: {e}"))?;
+
+    let zip_path = tmp_dir.join("Ruster.zip");
+    let extract_dir = tmp_dir.join("extracted");
+
+    report("Downloading update package...");
+    let curl_res = Command::new("/usr/bin/curl")
+        .args([
+            "-fL",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "120",
+            "-o",
+        ])
+        .arg(&zip_path)
+        .arg(download_url)
+        .output()
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            format!("Failed to execute curl: {e}")
+        })?;
+
+    if !curl_res.status.success() {
+        let stderr = String::from_utf8_lossy(&curl_res.stderr).trim().to_string();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(if stderr.is_empty() {
+            "Failed to download update package".to_string()
+        } else {
+            format!("Failed to download update package: {stderr}")
+        });
+    }
+
+    report("Extracting update archive...");
+    std::fs::create_dir_all(&extract_dir).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        format!("Failed to create extraction directory: {e}")
+    })?;
+
+    let ditto_res = Command::new("/usr/bin/ditto")
+        .args(["-xk"])
+        .arg(&zip_path)
+        .arg(&extract_dir)
+        .output()
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            format!("Failed to execute ditto: {e}")
+        })?;
+
+    if !ditto_res.status.success() {
+        let stderr = String::from_utf8_lossy(&ditto_res.stderr).trim().to_string();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(if stderr.is_empty() {
+            "Failed to extract update archive".to_string()
+        } else {
+            format!("Failed to extract update archive: {stderr}")
+        });
+    }
+
+    let new_app = match find_app_bundle_in_dir(&extract_dir) {
+        Some(path) => path,
+        None => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err("Ruster.app was not found inside the downloaded archive".to_string());
+        }
+    };
+
+    let target_app = locate_target_app();
+    let backup_app = PathBuf::from(format!("{}.bak", target_app.to_string_lossy()));
+
+    report("Preparing atomic install and relaunch...");
+    let script = r#"
+PID="$1"
+NEW_APP="$2"
+TARGET_APP="$3"
+BACKUP_APP="$4"
+TMP_DIR="$5"
+
+# Wait for the running Ruster process to exit
+i=0
+while [ "$i" -lt 100 ]; do
+    if ! kill -0 "$PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+done
+
+if kill -0 "$PID" 2>/dev/null; then
+    kill -9 "$PID" 2>/dev/null || true
+    sleep 0.2
+fi
+
+# Atomic swap with .bak rollback on failure
+rm -rf "$BACKUP_APP"
+HAD_OLD=0
+if [ -e "$TARGET_APP" ]; then
+    if mv "$TARGET_APP" "$BACKUP_APP"; then
+        HAD_OLD=1
+    else
+        rm -rf "$TMP_DIR"
+        exit 1
+    fi
+fi
+
+if ! mv "$NEW_APP" "$TARGET_APP" 2>/dev/null; then
+    if ! /usr/bin/ditto "$NEW_APP" "$TARGET_APP"; then
+        rm -rf "$TARGET_APP"
+        if [ "$HAD_OLD" -eq 1 ] && [ -e "$BACKUP_APP" ]; then
+            mv "$BACKUP_APP" "$TARGET_APP" || true
+        fi
+        rm -rf "$TMP_DIR"
+        exit 1
+    fi
+fi
+
+rm -rf "$BACKUP_APP"
+/usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+rm -rf "$TMP_DIR"
+/usr/bin/open -a "$TARGET_APP"
+"#;
+
+    use std::os::unix::process::CommandExt;
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .arg("ruster_self_update")
+        .arg(pid.to_string())
+        .arg(&new_app)
+        .arg(&target_app)
+        .arg(&backup_app)
+        .arg(&tmp_dir)
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            format!("Failed to launch updater script: {e}")
+        })?;
+
+    report("Update ready. Restarting Ruster...");
+    Ok(target_app)
 }
 
 pub fn restart_app() {
@@ -408,5 +626,82 @@ mod tests {
             Some("https://github.com/profectus/ruster/releases/tag/v0.2.0".to_string())
         );
         assert!(extract_json_string(sample, "body").unwrap().contains("Awesome new release"));
+    }
+
+    #[test]
+    fn test_detect_app_bundle_path() {
+        use std::path::Path;
+
+        assert_eq!(
+            detect_app_bundle_path(Path::new("/Applications/Ruster.app/Contents/MacOS/ruster")),
+            Some(PathBuf::from("/Applications/Ruster.app"))
+        );
+        assert_eq!(
+            detect_app_bundle_path(Path::new("/Users/dev/My Apps/Ruster.app/Contents/MacOS/ruster")),
+            Some(PathBuf::from("/Users/dev/My Apps/Ruster.app"))
+        );
+        assert_eq!(
+            detect_app_bundle_path(Path::new("/Applications/Ruster.app")),
+            Some(PathBuf::from("/Applications/Ruster.app"))
+        );
+        assert_eq!(
+            detect_app_bundle_path(Path::new("/usr/local/bin/ruster")),
+            None
+        );
+        assert_eq!(
+            detect_app_bundle_path(Path::new("/Users/dev/Ruster/target/release/ruster")),
+            None
+        );
+    }
+
+    #[test]
+    fn test_validate_github_release_url() {
+        assert!(validate_github_release_url(
+            "https://github.com/profectus/ruster/releases/download/v0.4.0/Ruster.zip"
+        )
+        .is_ok());
+        assert!(validate_github_release_url(
+            "https://github.com/profectus/ruster/releases/download/v1.0.0-beta.1/Ruster.zip"
+        )
+        .is_ok());
+
+        // Reject insecure HTTP
+        assert!(validate_github_release_url(
+            "http://github.com/profectus/ruster/releases/download/v0.4.0/Ruster.zip"
+        )
+        .is_err());
+        // Reject non-GitHub hosts
+        assert!(validate_github_release_url(
+            "https://evil.example.com/profectus/ruster/releases/download/v0.4.0/Ruster.zip"
+        )
+        .is_err());
+        // Reject GitHub URLs that are not release downloads
+        assert!(validate_github_release_url(
+            "https://github.com/profectus/ruster/releases/tag/v0.4.0"
+        )
+        .is_err());
+        assert!(validate_github_release_url("https://github.com/profectus/ruster").is_err());
+        // Reject empty, whitespace, and path traversal
+        assert!(validate_github_release_url("").is_err());
+        assert!(validate_github_release_url(
+            "https://github.com/profectus/ruster/releases/download/v0.4.0/Ruster.zip\nrm -rf /"
+        )
+        .is_err());
+        assert!(validate_github_release_url(
+            "https://github.com/profectus/ruster/releases/download/../v0.4.0/Ruster.zip"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_release_download_url() {
+        assert_eq!(
+            release_download_url("0.4.0"),
+            "https://github.com/profectus/ruster/releases/download/v0.4.0/Ruster.zip"
+        );
+        assert_eq!(
+            release_download_url("v0.4.0"),
+            "https://github.com/profectus/ruster/releases/download/v0.4.0/Ruster.zip"
+        );
     }
 }

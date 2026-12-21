@@ -1,12 +1,16 @@
+pub mod backup;
 pub mod chmod;
 pub mod dialogs;
 pub mod diff;
 pub mod disk_usage;
 pub mod find_files;
+pub mod host_key;
 pub mod importer_modal;
 pub mod multirename;
+pub mod preview;
 pub mod settings;
 pub mod site_manager;
+pub mod symlink;
 pub mod sync;
 pub mod transfer;
 pub mod update;

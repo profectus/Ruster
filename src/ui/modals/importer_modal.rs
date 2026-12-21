@@ -1134,6 +1134,10 @@ impl RusterView {
                             queue_panel_height: view.queue_panel_height,
                             theme: view.theme,
                             locale: view.locale,
+                            bandwidth_limit_kbps: view.bandwidth_limit_kbps,
+                            notifications_enabled: view.notifications_enabled,
+                            touch_id_lock_sites: view.touch_id_lock_sites,
+                            preferred_terminal: view.preferred_terminal.clone(),
                         };
 
                         match create_ruster_backup(

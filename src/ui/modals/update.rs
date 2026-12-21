@@ -7,6 +7,74 @@ use crate::model::ActiveModal;
 use crate::update::UpdateStatus;
 
 impl RusterView {
+    /// Self-contained handler for "Download & Install" using `crate::update::download_and_install_update`.
+    /// Downloads the release `.zip`, extracts it with `ditto -xk`, spawns the detached `/bin/sh`
+    /// atomic-swap + relaunch script, and exits so the updater can replace the `.app` bundle.
+    fn start_download_and_install_update(&mut self, version: String, cx: &mut Context<Self>) {
+        let download_url = crate::update::release_download_url(&version);
+        self.update_status = Some(UpdateStatus::Updating {
+            version: version.clone(),
+            message: "Preparing update download...".to_string(),
+        });
+        cx.notify();
+
+        let (progress_tx, progress_rx) = std::sync::mpsc::channel::<String>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<std::path::PathBuf, String>>();
+
+        std::thread::spawn(move || {
+            let res = crate::update::download_and_install_update(&download_url, Some(progress_tx));
+            let _ = done_tx.send(res);
+        });
+
+        cx.spawn(move |this: gpui::WeakEntity<RusterView>, cx: &mut gpui::AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    while let Ok(msg) = progress_rx.try_recv() {
+                        let version_clone = version.clone();
+                        let _ = this.update(&mut cx, |view, cx| {
+                            view.update_status = Some(UpdateStatus::Updating {
+                                version: version_clone,
+                                message: msg,
+                            });
+                            cx.notify();
+                        });
+                    }
+
+                    if let Ok(result) = done_rx.try_recv() {
+                        match result {
+                            Ok(_target_app) => {
+                                let _ = this.update(&mut cx, |view, cx| {
+                                    view.update_status = Some(UpdateStatus::Updating {
+                                        version: version.clone(),
+                                        message: "Installing update and restarting...".to_string(),
+                                    });
+                                    cx.notify();
+                                });
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(250))
+                                    .await;
+                                std::process::exit(0);
+                            }
+                            Err(err) => {
+                                let _ = this.update(&mut cx, |view, cx| {
+                                    view.update_status = Some(UpdateStatus::Error(err));
+                                    cx.notify();
+                                });
+                            }
+                        }
+                        return;
+                    }
+
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn render_update_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme();
         let t = self.i18n();
@@ -386,19 +454,40 @@ impl RusterView {
                                         div()
                                             .id("btn-start-update-now")
                                             .cursor_pointer()
-                                            .px_4()
+                                            .px_3p5()
                                             .py_1p5()
                                             .rounded(px(5.0))
-                                            .bg(rgb(0x2563eb))
+                                            .bg(theme.button_bg())
+                                            .border_1()
+                                            .border_color(theme.border())
                                             .text_xs()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(rgb(0xffffff))
-                                            .hover(|s| s.bg(rgb(0x1d4ed8)))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.text_primary())
+                                            .hover(|s| s.bg(theme.button_hover_bg()))
                                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                                                 this.start_in_app_update(latest.clone(), cx);
                                             }))
                                             .child(t.update_btn_now())
                                             .into_any_element(),
+                                        {
+                                            let latest_for_dl = info.latest_version.clone();
+                                            div()
+                                                .id("btn-download-install-update")
+                                                .cursor_pointer()
+                                                .px_4()
+                                                .py_1p5()
+                                                .rounded(px(5.0))
+                                                .bg(rgb(0x2563eb))
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(rgb(0xffffff))
+                                                .hover(|s| s.bg(rgb(0x1d4ed8)))
+                                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                                    this.start_download_and_install_update(latest_for_dl.clone(), cx);
+                                                }))
+                                                .child("Download & Install")
+                                                .into_any_element()
+                                        },
                                     ]
                                 }
                                 Some(UpdateStatus::Updating { .. }) => {

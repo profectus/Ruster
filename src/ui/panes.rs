@@ -6,8 +6,15 @@ use std::ops::Range;
 use std::path::PathBuf;
 use crate::app::{ContextMenuState, DraggedFileItem, RusterView, ResizeColumnState};
 use crate::icons::{get_file_icon, render_icon};
-use crate::model::{sort_entries, ActiveModal, ActivePane, FileEntry, SortColumn};
+use crate::model::{sort_entries, ActiveModal, ActivePane, FileEntry, PaneTab, SortColumn};
 use crate::ui::helpers::FileTooltip;
+
+fn short_dir_title(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/".to_string())
+}
 
 /// Starts a native macOS file drag session for real local filesystem paths,
 /// falling back to the internal GPUI drag pill for virtual/archive entries.
@@ -43,6 +50,335 @@ fn start_native_or_internal_drag(
 }
 
 impl RusterView {
+    pub(crate) fn sync_active_tab_title(&mut self) {
+        if let Some(tab) = self.left_tabs.get_mut(self.active_left_tab) {
+            tab.local_dir = self.local_dir.clone();
+            tab.title = short_dir_title(&self.local_dir);
+            tab.remote_session_id = None;
+        }
+        if let Some(tab) = self.right_tabs.get_mut(self.active_right_tab) {
+            if let Some(session) = self.sessions.get(self.active_session_idx) {
+                tab.remote_session_id = Some(session.id);
+                tab.title = session.host.clone();
+            } else {
+                tab.remote_session_id = None;
+                tab.local_dir = self.right_dir.clone();
+                tab.title = short_dir_title(&self.right_dir);
+            }
+        }
+    }
+
+    pub(crate) fn add_pane_tab(&mut self, pane: ActivePane, cx: &mut Context<Self>) {
+        self.sync_active_tab_title();
+        let id = self.next_tab_id.max(1);
+        self.next_tab_id = id + 1;
+        match pane {
+            ActivePane::Local => {
+                self.left_tabs.push(PaneTab {
+                    id,
+                    title: short_dir_title(&self.local_dir),
+                    local_dir: self.local_dir.clone(),
+                    remote_session_id: None,
+                });
+                self.active_left_tab = self.left_tabs.len() - 1;
+                self.active_pane = ActivePane::Local;
+            }
+            ActivePane::Remote => {
+                let (title, remote_session_id) = if let Some(s) = self.sessions.get(self.active_session_idx) {
+                    (s.host.clone(), Some(s.id))
+                } else {
+                    (short_dir_title(&self.right_dir), None)
+                };
+                self.right_tabs.push(PaneTab {
+                    id,
+                    title,
+                    local_dir: self.right_dir.clone(),
+                    remote_session_id,
+                });
+                self.active_right_tab = self.right_tabs.len() - 1;
+                self.active_pane = ActivePane::Remote;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn switch_pane_tab(&mut self, pane: ActivePane, idx: usize, cx: &mut Context<Self>) {
+        self.sync_active_tab_title();
+        match pane {
+            ActivePane::Local => {
+                if idx >= self.left_tabs.len() {
+                    return;
+                }
+                self.active_left_tab = idx;
+                let target_dir = self.left_tabs[idx].local_dir.clone();
+                self.navigate_local(target_dir);
+                self.active_pane = ActivePane::Local;
+            }
+            ActivePane::Remote => {
+                if idx >= self.right_tabs.len() {
+                    return;
+                }
+                self.active_right_tab = idx;
+                let (target_dir, target_session_id) = {
+                    let tab = &self.right_tabs[idx];
+                    (tab.local_dir.clone(), tab.remote_session_id)
+                };
+                if let Some(sid) = target_session_id {
+                    if let Some(s_idx) = self.sessions.iter().position(|s| s.id == sid) {
+                        if self.active_session_idx != s_idx {
+                            let color = self.sessions[s_idx].env_color;
+                            self.active_session_idx = s_idx;
+                            self.trigger_remote_flash(color, false, cx);
+                        }
+                    } else if self.sessions.is_empty() {
+                        self.navigate_right_local(target_dir);
+                    }
+                } else if self.sessions.is_empty() {
+                    self.navigate_right_local(target_dir);
+                }
+                self.active_pane = ActivePane::Remote;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_pane_tab(&mut self, pane: ActivePane, idx: usize, cx: &mut Context<Self>) {
+        match pane {
+            ActivePane::Local => {
+                if self.left_tabs.len() <= 1 || idx >= self.left_tabs.len() {
+                    return;
+                }
+                let was_active = idx == self.active_left_tab;
+                self.left_tabs.remove(idx);
+                if was_active {
+                    self.active_left_tab = idx.min(self.left_tabs.len() - 1);
+                    let target_dir = self.left_tabs[self.active_left_tab].local_dir.clone();
+                    self.navigate_local(target_dir);
+                } else if idx < self.active_left_tab {
+                    self.active_left_tab = self.active_left_tab.saturating_sub(1);
+                }
+            }
+            ActivePane::Remote => {
+                if self.right_tabs.len() <= 1 || idx >= self.right_tabs.len() {
+                    return;
+                }
+                let was_active = idx == self.active_right_tab;
+                self.right_tabs.remove(idx);
+                if was_active {
+                    self.active_right_tab = idx.min(self.right_tabs.len() - 1);
+                    let (target_dir, target_session_id) = {
+                        let tab = &self.right_tabs[self.active_right_tab];
+                        (tab.local_dir.clone(), tab.remote_session_id)
+                    };
+                    if let Some(sid) = target_session_id {
+                        if let Some(s_idx) = self.sessions.iter().position(|s| s.id == sid) {
+                            self.active_session_idx = s_idx;
+                        } else if self.sessions.is_empty() {
+                            self.navigate_right_local(target_dir);
+                        }
+                    } else if self.sessions.is_empty() {
+                        self.navigate_right_local(target_dir);
+                    }
+                } else if idx < self.active_right_tab {
+                    self.active_right_tab = self.active_right_tab.saturating_sub(1);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn render_pane_tab_bar(&self, pane: ActivePane, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.i18n();
+        let theme = self.theme();
+        let is_dark = theme.is_dark();
+
+        let (tabs, active_idx, id_prefix, live_active_title, add_id) = match pane {
+            ActivePane::Local => (
+                &self.left_tabs,
+                self.active_left_tab.min(self.left_tabs.len().saturating_sub(1)),
+                "left-tab",
+                short_dir_title(&self.local_dir),
+                "left-tab-add",
+            ),
+            ActivePane::Remote => {
+                let live_title = if let Some(s) = self.sessions.get(self.active_session_idx) {
+                    s.host.clone()
+                } else {
+                    short_dir_title(&self.right_dir)
+                };
+                (
+                    &self.right_tabs,
+                    self.active_right_tab.min(self.right_tabs.len().saturating_sub(1)),
+                    "right-tab",
+                    live_title,
+                    "right-tab-add",
+                )
+            }
+        };
+
+        let tab_count = tabs.len();
+        let close_label = t.close_tab().to_string();
+        let new_tab_label = t.new_tab().to_string();
+
+        let mut tab_elements = Vec::with_capacity(tab_count);
+        for (idx, tab) in tabs.iter().enumerate() {
+            let is_active = idx == active_idx;
+            let title = if is_active {
+                live_active_title.clone()
+            } else {
+                tab.title.clone()
+            };
+            let tab_session_color = tab.remote_session_id.and_then(|sid| {
+                self.sessions.iter().find(|s| s.id == sid).map(|s| s.env_color)
+            });
+            let close_tooltip = close_label.clone();
+
+            tab_elements.push(
+                div()
+                    .id((id_prefix, idx))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(20.0))
+                    .min_w(px(52.0))
+                    .max_w(px(160.0))
+                    .px_2()
+                    .rounded(px(4.0))
+                    .bg(if is_active {
+                        theme.pane_bg()
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        theme.border_focused()
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .when(!is_active, |el| el.hover(|s| s.bg(theme.button_hover_bg())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.switch_pane_tab(pane, idx, cx);
+                        }),
+                    )
+                    .when_some(tab_session_color, |el, color| {
+                        el.child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .flex_shrink_0()
+                                .bg(rgb(color)),
+                        )
+                    })
+                    .when(tab_session_color.is_none(), |el| {
+                        el.child(render_icon(
+                            "icons/folder.svg",
+                            11.0,
+                            if is_active {
+                                theme.c_icon_active()
+                            } else {
+                                theme.c_icon_secondary()
+                            },
+                        ))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(11.0))
+                            .font_weight(if is_active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(if is_active {
+                                theme.text_primary()
+                            } else {
+                                theme.text_secondary()
+                            })
+                            .child(title),
+                    )
+                    .when(tab_count > 1, |el| {
+                        el.child(
+                            div()
+                                .id((if pane == ActivePane::Local { "left-tab-close" } else { "right-tab-close" }, idx))
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .rounded(px(3.0))
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted())
+                                .hover(|s| {
+                                    s.bg(if is_dark { rgb(0x3f3f46) } else { rgb(0xd4d4d8) })
+                                        .text_color(theme.text_primary())
+                                })
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| FileTooltip::simple(close_tooltip.clone(), is_dark))
+                                        .into()
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.close_pane_tab(pane, idx, cx);
+                                    }),
+                                )
+                                .child("×"),
+                        )
+                    }),
+            );
+        }
+
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(26.0))
+            .px_1p5()
+            .bg(theme.top_bar_bg())
+            .border_b_1()
+            .border_color(theme.border())
+            .overflow_hidden()
+            .children(tab_elements)
+            .child(
+                div()
+                    .id(add_id)
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(4.0))
+                    .text_color(theme.text_secondary())
+                    .hover(|s| s.bg(theme.button_hover_bg()))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| FileTooltip::simple(new_tab_label.clone(), is_dark))
+                            .into()
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.add_pane_tab(pane, cx);
+                        }),
+                    )
+                    .child(render_icon("icons/plus.svg", 12.0, theme.c_icon_secondary())),
+            )
+    }
+
     pub fn render_local_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.i18n();
         let theme = self.theme();
@@ -105,6 +441,8 @@ impl RusterView {
                     cx.notify();
                 }),
             )
+            // Pane Tab Bar
+            .child(self.render_pane_tab_bar(ActivePane::Local, cx))
             // Breadcrumb & Tree Toggle Header
             .child(
                 div()
@@ -613,6 +951,8 @@ impl RusterView {
                     cx.notify();
                 }),
             )
+            // Pane Tab Bar
+            .child(self.render_pane_tab_bar(ActivePane::Remote, cx))
             // Breadcrumb & Tree Toggle Header
             .child(
                 div()
@@ -1093,6 +1433,8 @@ impl RusterView {
                     cx.notify();
                 }),
             )
+            // Pane Tab Bar
+            .child(self.render_pane_tab_bar(ActivePane::Remote, cx))
             // Breadcrumb & Tree Toggle Header
             .child(
                 div()
@@ -1701,6 +2043,8 @@ impl RusterView {
         let is_blue = is_focused && (entry.selected || (is_selected && entry.name == ".."));
         let entry_path = PathBuf::from(&entry.path);
         let is_dir = entry.is_dir;
+        let is_symlink = entry.is_symlink;
+        let symlink_target = entry.symlink_target.clone();
         let is_dotdot = entry.name == "..";
         let is_dark = theme.is_dark();
         let (row_icon, default_color) =
@@ -1874,6 +2218,7 @@ impl RusterView {
                     .child(render_icon(row_icon, 13.5, icon_color))
                     .child(
                         div()
+                            .min_w_0()
                             .text_xs()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1888,6 +2233,8 @@ impl RusterView {
                             .text_color(
                                 if is_blue {
                                     theme.row_text_selected()
+                                } else if is_symlink {
+                                    if theme.is_dark() { rgb(0x2dd4bf) } else { rgb(0x0d9488) }
                                 } else if is_space_marked || is_dir {
                                     theme.row_text_dir()
                                 } else {
@@ -1895,7 +2242,48 @@ impl RusterView {
                                 },
                             )
                             .child(entry.name.clone()),
-                    ),
+                    )
+                    .when(is_symlink, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(if is_blue {
+                                    rgba(0xffffff30)
+                                } else if is_dark {
+                                    rgba(0x2dd4bf22)
+                                } else {
+                                    rgba(0x0d94881a)
+                                })
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if is_blue {
+                                    rgb(0xffffff)
+                                } else if is_dark {
+                                    rgb(0x2dd4bf)
+                                } else {
+                                    rgb(0x0f766e)
+                                })
+                                .child("↗"),
+                        )
+                        .when_some(symlink_target.clone(), |el, target| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.0))
+                                    .text_color(if is_blue {
+                                        rgba(0xffffffcc)
+                                    } else {
+                                        theme.text_muted()
+                                    })
+                                    .child(format!("→ {}", target)),
+                            )
+                        })
+                    }),
             )
             .child(div().w(px(7.0)).flex_shrink_0().h_full())
             .child(
@@ -1968,6 +2356,8 @@ impl RusterView {
         let is_blue = is_focused && (entry.selected || (is_selected && entry.name == ".."));
         let entry_path = PathBuf::from(&entry.path);
         let is_dir = entry.is_dir;
+        let is_symlink = entry.is_symlink;
+        let symlink_target = entry.symlink_target.clone();
         let is_dotdot = entry.name == "..";
         let is_dark = theme.is_dark();
         let (row_icon, default_color) =
@@ -2140,6 +2530,7 @@ impl RusterView {
                     .child(render_icon(row_icon, 13.5, icon_color))
                     .child(
                         div()
+                            .min_w_0()
                             .text_xs()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -2154,6 +2545,8 @@ impl RusterView {
                             .text_color(
                                 if is_blue {
                                     theme.row_text_selected()
+                                } else if is_symlink {
+                                    if theme.is_dark() { rgb(0x2dd4bf) } else { rgb(0x0d9488) }
                                 } else if is_space_marked || is_dir {
                                     theme.row_text_dir()
                                 } else {
@@ -2161,7 +2554,48 @@ impl RusterView {
                                 },
                             )
                             .child(entry.name.clone()),
-                    ),
+                    )
+                    .when(is_symlink, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(if is_blue {
+                                    rgba(0xffffff30)
+                                } else if is_dark {
+                                    rgba(0x2dd4bf22)
+                                } else {
+                                    rgba(0x0d94881a)
+                                })
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if is_blue {
+                                    rgb(0xffffff)
+                                } else if is_dark {
+                                    rgb(0x2dd4bf)
+                                } else {
+                                    rgb(0x0f766e)
+                                })
+                                .child("↗"),
+                        )
+                        .when_some(symlink_target.clone(), |el, target| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.0))
+                                    .text_color(if is_blue {
+                                        rgba(0xffffffcc)
+                                    } else {
+                                        theme.text_muted()
+                                    })
+                                    .child(format!("→ {}", target)),
+                            )
+                        })
+                    }),
             )
             .child(div().w(px(7.0)).flex_shrink_0().h_full())
             .child(
@@ -2238,6 +2672,8 @@ impl RusterView {
         let is_primary_selected = is_focused && (entry.selected || (is_selected && entry.name == ".."));
         let is_unfocused_selected = !is_focused && (entry.selected || (is_selected && entry.name == ".."));
         let is_dir = entry.is_dir || entry.is_symlink;
+        let is_symlink = entry.is_symlink;
+        let symlink_target = entry.symlink_target.clone();
         let is_dotdot = entry.name == "..";
         let is_dark = theme.is_dark();
         let target_path = entry.path.clone();
@@ -2427,6 +2863,7 @@ impl RusterView {
                     .child(render_icon(row_icon, 13.5, icon_color))
                     .child(
                         div()
+                            .min_w_0()
                             .text_xs()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -2441,7 +2878,7 @@ impl RusterView {
                             .text_color(
                                 if is_primary_selected {
                                     theme.row_text_selected()
-                                } else if entry.is_symlink {
+                                } else if is_symlink {
                                     if theme.is_dark() { rgb(0x2dd4bf) } else { rgb(0x0d9488) }
                                 } else if is_dir || is_space_marked || is_unfocused_selected {
                                     theme.row_text_dir()
@@ -2450,7 +2887,48 @@ impl RusterView {
                                 },
                             )
                             .child(entry.name.clone()),
-                    ),
+                    )
+                    .when(is_symlink, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(if is_primary_selected {
+                                    rgba(0xffffff30)
+                                } else if is_dark {
+                                    rgba(0x2dd4bf22)
+                                } else {
+                                    rgba(0x0d94881a)
+                                })
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if is_primary_selected {
+                                    rgb(0xffffff)
+                                } else if is_dark {
+                                    rgb(0x2dd4bf)
+                                } else {
+                                    rgb(0x0f766e)
+                                })
+                                .child("↗"),
+                        )
+                        .when_some(symlink_target.clone(), |el, target| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.0))
+                                    .text_color(if is_primary_selected {
+                                        rgba(0xffffffcc)
+                                    } else {
+                                        theme.text_muted()
+                                    })
+                                    .child(format!("→ {}", target)),
+                            )
+                        })
+                    }),
             )
             .child(div().w(px(7.0)).flex_shrink_0().h_full())
             .child(

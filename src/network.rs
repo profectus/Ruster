@@ -1,7 +1,400 @@
+use crate::cloud::{self, CloudEntry, S3Config, WebDavConfig};
 use crate::config::read_password_from_keychain;
 use crate::model::{mode_to_rwx, FileEntry, Protocol};
+use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Extra SSH and transfer options applied to remote operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SshExtraOpts<'a> {
+    pub proxy_jump: &'a str,
+    pub ssh_key_path: &'a str,
+    pub bandwidth_limit_kbps: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SshSessionOpts {
+    proxy_jump: String,
+    ssh_key_path: String,
+}
+
+/// Stored S3/R2/MinIO session options registered per endpoint host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct S3SessionOpts {
+    pub region: String,
+    pub bucket: String,
+    pub path_style: bool,
+}
+
+impl Default for S3SessionOpts {
+    fn default() -> Self {
+        Self {
+            region: "us-east-1".to_string(),
+            bucket: String::new(),
+            path_style: false,
+        }
+    }
+}
+
+static BANDWIDTH_LIMIT_KBPS: AtomicU64 = AtomicU64::new(0);
+static SSH_SESSION_OPTS: OnceLock<Mutex<HashMap<(String, u16, String), SshSessionOpts>>> =
+    OnceLock::new();
+static CLOUD_SESSION_OPTS: OnceLock<Mutex<HashMap<String, S3SessionOpts>>> = OnceLock::new();
+
+fn ssh_opts_registry() -> &'static Mutex<HashMap<(String, u16, String), SshSessionOpts>> {
+    SSH_SESSION_OPTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cloud_opts_registry() -> &'static Mutex<HashMap<String, S3SessionOpts>> {
+    CLOUD_SESSION_OPTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Sets the global bandwidth limit in KB/s (0 disables throttling).
+pub fn set_bandwidth_limit_kbps(kbps: u64) {
+    BANDWIDTH_LIMIT_KBPS.store(kbps, Ordering::Relaxed);
+}
+
+/// Returns the global bandwidth limit in KB/s (0 means unlimited).
+pub fn get_bandwidth_limit_kbps() -> u64 {
+    BANDWIDTH_LIMIT_KBPS.load(Ordering::Relaxed)
+}
+
+/// Alias for `set_bandwidth_limit_kbps`.
+#[allow(dead_code)]
+pub fn set_active_bandwidth_limit_kbps(kbps: u64) {
+    set_bandwidth_limit_kbps(kbps);
+}
+
+/// Alias for `get_bandwidth_limit_kbps`.
+#[allow(dead_code)]
+pub fn get_active_bandwidth_limit_kbps() -> u64 {
+    get_bandwidth_limit_kbps()
+}
+
+fn bandwidth_limit_opt() -> Option<u64> {
+    let kbps = get_bandwidth_limit_kbps();
+    if kbps > 0 { Some(kbps) } else { None }
+}
+
+fn ssh_registry_key(host: &str, port: u16, user: &str) -> (String, u16, String) {
+    (
+        host.trim().to_ascii_lowercase(),
+        port,
+        user.trim().to_string(),
+    )
+}
+
+fn cloud_registry_key(host: &str) -> String {
+    host.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Registers ProxyJump and SSH identity key options for a session `(host, port, user)`.
+pub fn set_session_ssh_opts(
+    host: &str,
+    port: u16,
+    user: &str,
+    proxy_jump: &str,
+    ssh_key_path: &str,
+) {
+    if let Ok(mut map) = ssh_opts_registry().lock() {
+        let key = ssh_registry_key(host, port, user);
+        if proxy_jump.trim().is_empty() && ssh_key_path.trim().is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(
+                key,
+                SshSessionOpts {
+                    proxy_jump: proxy_jump.trim().to_string(),
+                    ssh_key_path: ssh_key_path.trim().to_string(),
+                },
+            );
+        }
+    }
+}
+
+/// Looks up registered `(proxy_jump, ssh_key_path)` for `(host, port, user)`.
+pub fn get_session_ssh_opts(host: &str, port: u16, user: &str) -> (String, String) {
+    if let Ok(map) = ssh_opts_registry().lock() {
+        if let Some(opts) = map.get(&ssh_registry_key(host, port, user)) {
+            return (opts.proxy_jump.clone(), opts.ssh_key_path.clone());
+        }
+    }
+    (String::new(), String::new())
+}
+
+/// Registers S3/R2/MinIO options (`region`, `bucket`, `path_style`) for a host/endpoint.
+pub fn set_session_cloud_opts(host: &str, region: &str, bucket: &str, path_style: bool) {
+    if let Ok(mut map) = cloud_opts_registry().lock() {
+        let key = cloud_registry_key(host);
+        let opts = S3SessionOpts {
+            region: if region.trim().is_empty() {
+                "us-east-1".to_string()
+            } else {
+                region.trim().to_string()
+            },
+            bucket: bucket.trim().to_string(),
+            path_style,
+        };
+        map.insert(key.clone(), opts.clone());
+        // Also index without scheme so lookups with or without https:// match.
+        let stripped = key
+            .strip_prefix("https://")
+            .or_else(|| key.strip_prefix("http://"))
+            .unwrap_or(&key)
+            .to_string();
+        if stripped != key {
+            map.insert(stripped, opts);
+        }
+    }
+}
+
+/// Looks up registered S3 session options for a host/endpoint.
+pub fn get_session_cloud_opts(host: &str) -> S3SessionOpts {
+    let key = cloud_registry_key(host);
+    if let Ok(map) = cloud_opts_registry().lock() {
+        if let Some(opts) = map.get(&key) {
+            return opts.clone();
+        }
+        let stripped = key
+            .strip_prefix("https://")
+            .or_else(|| key.strip_prefix("http://"))
+            .unwrap_or(&key);
+        if let Some(opts) = map.get(stripped) {
+            return opts.clone();
+        }
+    }
+    S3SessionOpts::default()
+}
+
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{}/{}", home.trim_end_matches('/'), rest);
+        }
+    } else if path == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return home;
+        }
+    }
+    path.to_string()
+}
+
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn append_ssh_args(
+    cmd: &mut Command,
+    host: &str,
+    port: u16,
+    username: &str,
+    extra: Option<SshExtraOpts<'_>>,
+    is_scp: bool,
+) {
+    let _ = crate::ssh_control::ensure_control_dir();
+    let sock = crate::ssh_control::control_socket_path(host, port, username);
+    cmd.args(crate::ssh_control::control_master_args(&sock));
+
+    let (reg_jump, reg_key) = get_session_ssh_opts(host, port, username);
+    let proxy_jump = extra
+        .map(|e| e.proxy_jump)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&reg_jump)
+        .trim();
+    let ssh_key_path = extra
+        .map(|e| e.ssh_key_path)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&reg_key)
+        .trim();
+
+    if !proxy_jump.is_empty() {
+        cmd.args(["-J", proxy_jump]);
+    }
+    if !ssh_key_path.is_empty() {
+        cmd.args(["-i", &expand_tilde(ssh_key_path)]);
+    }
+    if is_scp {
+        let bw_kbps = extra
+            .map(|e| e.bandwidth_limit_kbps)
+            .filter(|&k| k > 0)
+            .unwrap_or_else(get_bandwidth_limit_kbps);
+        if bw_kbps > 0 {
+            // scp -l expects Kbit/s
+            let kbits = bw_kbps.saturating_mul(8);
+            cmd.args(["-l", &kbits.to_string()]);
+        }
+    }
+}
+
+fn normalize_http_base_url(host: &str, port: u16) -> String {
+    let trimmed = host.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        trimmed.to_string()
+    } else if port != 0 && port != 443 && !trimmed.contains(':') {
+        format!("https://{}:{}", trimmed, port)
+    } else {
+        format!("https://{}", trimmed)
+    }
+}
+
+fn build_s3_config(host: &str, port: u16, username: &str, password: Option<&str>) -> S3Config {
+    let endpoint = normalize_http_base_url(host, port);
+    let opts = get_session_cloud_opts(host);
+    let secret_key = password
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| read_password_from_keychain(host, username))
+        .unwrap_or_default();
+
+    S3Config {
+        endpoint,
+        region: opts.region,
+        bucket: opts.bucket,
+        access_key: username.to_string(),
+        secret_key,
+        path_style: opts.path_style,
+    }
+}
+
+fn build_webdav_config(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: Option<&str>,
+) -> WebDavConfig {
+    let base_url = normalize_http_base_url(host, port);
+    let pwd = password
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| read_password_from_keychain(host, username))
+        .unwrap_or_default();
+
+    WebDavConfig {
+        base_url,
+        username: username.to_string(),
+        password: pwd,
+        ignore_tls_errors: false,
+    }
+}
+
+fn normalize_cloud_modified(raw: &str) -> (String, i64) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), 0);
+    }
+    // ISO-8601 (S3): e.g. "2025-03-10T12:34:56.000Z"
+    if trimmed.len() >= 19
+        && trimmed.as_bytes().get(4) == Some(&b'-')
+        && trimmed.as_bytes().get(7) == Some(&b'-')
+        && trimmed.as_bytes().get(10) == Some(&b'T')
+    {
+        let normalized = format!("{} {}", &trimmed[..10], &trimmed[11..19]);
+        let ts = parse_datetime_to_ts(&normalized);
+        return (normalized, ts);
+    }
+    // RFC 1123 (WebDAV): e.g. "Tue, 02 Jan 2025 11:00:00 GMT"
+    let after_comma = trimmed
+        .split_once(',')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or(trimmed);
+    let parts: Vec<&str> = after_comma.split_whitespace().collect();
+    if parts.len() >= 4 {
+        let day = parts[0];
+        let month = month_to_num(parts[1]);
+        let year = parts[2];
+        let time = parts[3];
+        if let (Ok(d), Ok(y)) = (day.parse::<u32>(), year.parse::<i32>()) {
+            let normalized = format!("{:04}-{:02}-{:02} {}", y, month, d, time);
+            let ts = parse_datetime_to_ts(&normalized);
+            return (normalized, ts);
+        }
+    }
+    (trimmed.to_string(), 0)
+}
+
+/// Converts S3/WebDAV `CloudEntry` items into UI `FileEntry` items, prepending `..`
+/// when `remote_dir` is not root.
+pub fn cloud_entries_to_file_entries(
+    entries: Vec<CloudEntry>,
+    remote_dir: &str,
+    show_hidden: bool,
+) -> Vec<FileEntry> {
+    let trimmed = remote_dir.trim().trim_end_matches('/');
+    let clean_dir = if trimmed.is_empty() { "" } else { trimmed };
+    let mut out = Vec::with_capacity(entries.len() + 1);
+
+    if !clean_dir.is_empty() && clean_dir != "/" {
+        let with_leading = if clean_dir.starts_with('/') {
+            clean_dir.to_string()
+        } else {
+            format!("/{}", clean_dir)
+        };
+        let parent = match with_leading.rfind('/') {
+            Some(0) | None => "/".to_string(),
+            Some(idx) => with_leading[..idx].to_string(),
+        };
+        out.push(FileEntry {
+            name: "..".to_string(),
+            path: parent,
+            is_dir: true,
+            is_symlink: false,
+            symlink_target: None,
+            size: 0,
+            modified: String::new(),
+            modified_ts: i64::MAX,
+            created: None,
+            permissions_str: "drwxr-xr-x".to_string(),
+            octal_mode: 0o755,
+            owner: String::new(),
+            selected: false,
+            space_marked: false,
+            calculating_size: false,
+            calculated_dir_size: None,
+        });
+    }
+
+    for entry in entries {
+        if entry.name == "." || entry.name == ".." || entry.name.is_empty() {
+            continue;
+        }
+        if !show_hidden && entry.name.starts_with('.') {
+            continue;
+        }
+        let path = if clean_dir.is_empty() || clean_dir == "/" {
+            format!("/{}", entry.name)
+        } else if clean_dir.starts_with('/') {
+            format!("{}/{}", clean_dir, entry.name)
+        } else {
+            format!("/{}/{}", clean_dir, entry.name)
+        };
+        let (modified, modified_ts) = normalize_cloud_modified(&entry.modified);
+        let octal_mode = if entry.is_dir { 0o755 } else { 0o644 };
+        out.push(FileEntry {
+            name: entry.name,
+            path,
+            is_dir: entry.is_dir,
+            is_symlink: false,
+            symlink_target: None,
+            size: if entry.is_dir { 0 } else { entry.size },
+            modified,
+            modified_ts,
+            created: None,
+            permissions_str: mode_to_rwx(octal_mode, entry.is_dir, false),
+            octal_mode,
+            owner: String::new(),
+            selected: false,
+            space_marked: false,
+            calculating_size: false,
+            calculated_dir_size: None,
+        });
+    }
+
+    out
+}
 
 /// Always false in production mode (all connections are live).
 pub fn is_demo_host(_host: &str) -> bool {
@@ -55,6 +448,26 @@ pub fn list_remote_directory(
     remote_path: &str,
     show_hidden: bool,
 ) -> Result<Vec<FileEntry>, String> {
+    match protocol {
+        Protocol::S3 => {
+            let cfg = build_s3_config(host, port, username, password);
+            let trimmed = remote_path.trim().trim_matches('/');
+            let prefix = if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", trimmed)
+            };
+            let entries = cloud::s3_list(&cfg, &prefix)?;
+            return Ok(cloud_entries_to_file_entries(entries, remote_path, show_hidden));
+        }
+        Protocol::WebDav => {
+            let cfg = build_webdav_config(host, port, username, password);
+            let entries = cloud::webdav_list(&cfg, remote_path)?;
+            return Ok(cloud_entries_to_file_entries(entries, remote_path, show_hidden));
+        }
+        _ => {}
+    }
+
     let (detected_proto, clean_host, parsed_port, extra_path) = sanitize_host_and_path(host);
     let final_proto = detected_proto.unwrap_or(protocol);
     let final_host = if clean_host.is_empty() { host } else { &clean_host };
@@ -80,6 +493,9 @@ pub fn list_remote_directory(
                 show_hidden,
             )
         }
+        Protocol::S3 | Protocol::WebDav => {
+            unreachable!("Cloud protocols handled before sanitize_host_and_path")
+        }
     }
 }
 
@@ -101,19 +517,21 @@ fn list_via_ssh(
         escaped_path, escaped_path, escaped_path
     );
 
-    let output = Command::new("/usr/bin/ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=8",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-p",
-            &port.to_string(),
-            &target,
-            &remote_cmd,
-        ])
+    let mut cmd = Command::new("/usr/bin/ssh");
+    append_ssh_args(&mut cmd, host, port, username, None, false);
+    cmd.args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-p",
+        &port.to_string(),
+        &target,
+        &remote_cmd,
+    ]);
+    let output = cmd
         .output()
         .map_err(|e| format!("Failed to spawn ssh: {}", e))?;
 
@@ -607,6 +1025,72 @@ fn upload_to_remote_impl(
     on_progress: &mut (dyn FnMut(u64, u64) + Send),
     on_log: &mut (dyn FnMut(crate::model::ServerLogKind, String) + Send),
 ) -> Result<(), String> {
+    if matches!(protocol, Protocol::S3 | Protocol::WebDav) {
+        if local_path.is_dir() {
+            let _ = remote_mkdir(protocol, host, port, username, password, remote_target_path);
+            if let Ok(entries) = std::fs::read_dir(local_path) {
+                for entry in entries.flatten() {
+                    let child_local = entry.path();
+                    let child_name = entry.file_name().to_string_lossy().to_string();
+                    let child_remote = format!("{}/{}", remote_target_path.trim_end_matches('/'), child_name);
+                    let _ = upload_to_remote_impl(
+                        protocol,
+                        host,
+                        port,
+                        username,
+                        password,
+                        &child_local,
+                        &child_remote,
+                        on_progress,
+                        on_log,
+                    );
+                }
+            }
+            return Ok(());
+        }
+
+        let file_size = std::fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
+        let bw = bandwidth_limit_opt();
+        return match protocol {
+            Protocol::S3 => {
+                let cfg = build_s3_config(host, port, username, password);
+                let key = remote_target_path.trim_start_matches('/');
+                on_log(
+                    crate::model::ServerLogKind::Command,
+                    format!("S3 PUT s3://{}/{}", cfg.bucket, key),
+                );
+                cloud::s3_upload(&cfg, key, local_path, bw)?;
+                on_progress(file_size, file_size);
+                on_log(
+                    crate::model::ServerLogKind::Response,
+                    format!(
+                        "200 S3 upload dokončen: {}",
+                        local_path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                );
+                Ok(())
+            }
+            Protocol::WebDav => {
+                let cfg = build_webdav_config(host, port, username, password);
+                on_log(
+                    crate::model::ServerLogKind::Command,
+                    format!("WEBDAV PUT {}", remote_target_path),
+                );
+                cloud::webdav_upload(&cfg, remote_target_path, local_path, bw)?;
+                on_progress(file_size, file_size);
+                on_log(
+                    crate::model::ServerLogKind::Response,
+                    format!(
+                        "201 WebDAV upload dokončen: {}",
+                        local_path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                );
+                Ok(())
+            }
+            _ => unreachable!(),
+        };
+    }
+
     let (detected_proto, clean_host, parsed_port, _) = sanitize_host_and_path(host);
     let final_proto = detected_proto.unwrap_or(protocol);
     let final_host = if clean_host.is_empty() { host } else { &clean_host };
@@ -645,20 +1129,20 @@ fn upload_to_remote_impl(
                 format!("{}@{}:{}", username, final_host, remote_target_path)
             };
             on_log(crate::model::ServerLogKind::Command, format!("scp -P {} {} -> {}", final_port, local_path.display(), target));
-            let mut child = Command::new("/usr/bin/scp")
-                .args([
-                    "-r",
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=15",
-                    "-P",
-                    &final_port.to_string(),
-                    &local_path.to_string_lossy(),
-                    &target,
-                ])
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("/usr/bin/scp");
+            append_ssh_args(&mut cmd, final_host, final_port, username, None, true);
+            cmd.args([
+                "-r",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=15",
+                "-P",
+                &final_port.to_string(),
+                &local_path.to_string_lossy(),
+                &target,
+            ]);
+            let mut child = cmd.spawn().map_err(|e| e.to_string())?;
 
             loop {
                 on_progress(file_size / 2, file_size);
@@ -716,6 +1200,9 @@ fn upload_to_remote_impl(
                 cmd.args(["--ssl", "--insecure"]);
             } else if final_proto == Protocol::FtpsImplicit {
                 cmd.args(["--ssl-reqd", "--insecure"]);
+            }
+            if let Some(kbps) = bandwidth_limit_opt() {
+                cmd.args(["--limit-rate", &format!("{}K", kbps)]);
             }
             if !username.is_empty() {
                 if !pwd.is_empty() {
@@ -790,6 +1277,9 @@ fn upload_to_remote_impl(
                 }
             }
         }
+        Protocol::S3 | Protocol::WebDav => {
+            Err(format!("{} upload requires cloud client integration", final_proto.label()))
+        }
     }
 }
 
@@ -831,6 +1321,40 @@ pub fn download_from_remote_with_progress_and_log<F, L>(
     remote_source_path: &str,
     local_target_path: &Path,
     expected_size: u64,
+    on_progress: F,
+    on_log: L,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64) + Send,
+    L: FnMut(crate::model::ServerLogKind, String) + Send,
+{
+    download_remote_file_resumable(
+        protocol,
+        host,
+        port,
+        username,
+        password,
+        remote_source_path,
+        local_target_path,
+        expected_size,
+        false,
+        on_progress,
+        on_log,
+    )
+}
+
+/// Download a remote file with optional resume support (`-C -` for curl/S3/WebDAV),
+/// progress tracking, bandwidth throttling, and server command logging.
+pub fn download_remote_file_resumable<F, L>(
+    protocol: Protocol,
+    host: &str,
+    port: u16,
+    username: &str,
+    password: Option<&str>,
+    remote_source_path: &str,
+    local_target_path: &Path,
+    expected_size: u64,
+    resume: bool,
     mut on_progress: F,
     mut on_log: L,
 ) -> Result<(), String>
@@ -840,6 +1364,42 @@ where
 {
     if let Some(parent) = local_target_path.parent() {
         let _ = std::fs::create_dir_all(parent);
+    }
+
+    if matches!(protocol, Protocol::S3 | Protocol::WebDav) {
+        let bw = bandwidth_limit_opt();
+        match protocol {
+            Protocol::S3 => {
+                let cfg = build_s3_config(host, port, username, password);
+                let key = remote_source_path.trim_start_matches('/');
+                on_log(
+                    crate::model::ServerLogKind::Command,
+                    format!("S3 GET s3://{}/{}", cfg.bucket, key),
+                );
+                cloud::s3_download(&cfg, key, local_target_path, bw, resume)?;
+            }
+            Protocol::WebDav => {
+                let cfg = build_webdav_config(host, port, username, password);
+                on_log(
+                    crate::model::ServerLogKind::Command,
+                    format!("WEBDAV GET {}", remote_source_path),
+                );
+                cloud::webdav_download(&cfg, remote_source_path, local_target_path, bw, resume)?;
+            }
+            _ => unreachable!(),
+        }
+        let final_len = std::fs::metadata(local_target_path).map(|m| m.len()).unwrap_or(0);
+        let total = if expected_size > 0 { expected_size.max(final_len) } else { final_len };
+        on_progress(total, total);
+        on_log(
+            crate::model::ServerLogKind::Response,
+            format!(
+                "200 {} download dokončen: {}",
+                protocol.short_badge(),
+                local_target_path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        );
+        return Ok(());
     }
 
     let (detected_proto, clean_host, parsed_port, _) = sanitize_host_and_path(host);
@@ -855,20 +1415,20 @@ where
                 format!("{}@{}:{}", username, final_host, remote_source_path)
             };
             on_log(crate::model::ServerLogKind::Command, format!("scp -P {} {} -> {}", final_port, source, local_target_path.display()));
-            let mut child = Command::new("/usr/bin/scp")
-                .args([
-                    "-r",
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=15",
-                    "-P",
-                    &final_port.to_string(),
-                    &source,
-                    &local_target_path.to_string_lossy(),
-                ])
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("/usr/bin/scp");
+            append_ssh_args(&mut cmd, final_host, final_port, username, None, true);
+            cmd.args([
+                "-r",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=15",
+                "-P",
+                &final_port.to_string(),
+                &source,
+                &local_target_path.to_string_lossy(),
+            ]);
+            let mut child = cmd.spawn().map_err(|e| e.to_string())?;
 
             loop {
                 let cur = std::fs::metadata(local_target_path).map(|m| m.len()).unwrap_or(0);
@@ -911,7 +1471,7 @@ where
                 .or_else(|| read_password_from_keychain(final_host, username))
                 .unwrap_or_default();
 
-            let run_curl_download = |target_url: &str, on_prog: &mut F, on_lg: &mut L| -> Result<(), (std::process::ExitStatus, Option<String>)> {
+            let run_curl_download = |target_url: &str, use_resume: bool, on_prog: &mut F, on_lg: &mut L| -> Result<(), (std::process::ExitStatus, Option<String>)> {
                 let mut cmd = Command::new("/usr/bin/curl");
                 cmd.args([
                     "-v",
@@ -925,6 +1485,12 @@ where
                     "-Q",
                     "*OPTS UTF8 ON",
                 ]);
+                if use_resume && local_target_path.exists() {
+                    cmd.args(["-C", "-"]);
+                }
+                if let Some(kbps) = bandwidth_limit_opt() {
+                    cmd.args(["--limit-rate", &format!("{}K", kbps)]);
+                }
                 if final_proto == Protocol::FtpsExplicit {
                     cmd.args(["--ssl", "--insecure"]);
                 } else if final_proto == Protocol::FtpsImplicit {
@@ -1046,14 +1612,18 @@ where
             let url = format!("{}://{}:{}{}", scheme, final_host, final_port, encoded_path);
 
             let mut attempt = 0u8;
+            let mut should_resume = resume;
             loop {
                 attempt += 1;
-                match run_curl_download(&url, &mut on_progress, &mut on_log) {
+                match run_curl_download(&url, should_resume, &mut on_progress, &mut on_log) {
                     Ok(()) => return Ok(()),
                     Err((status, last_server_error)) => {
                         let code = status.code().unwrap_or(-1);
                         // Automatically retry transient network/timeout errors (28 = timeout, 7 = connect fail, 18 = partial, 56 = recv fail)
                         if matches!(code, 28 | 7 | 18 | 56) && attempt < 3 {
+                            if std::fs::metadata(local_target_path).map(|m| m.len() > 0).unwrap_or(false) {
+                                should_resume = true;
+                            }
                             on_log(
                                 crate::model::ServerLogKind::Status,
                                 format!("Přenos vypršel nebo selhal (kód {}), opakuji pokus {}/3...", code, attempt + 1),
@@ -1070,7 +1640,7 @@ where
                             );
                             let cp1250_path = percent_encode_path_cp1250(&clean_path);
                             let url_cp1250 = format!("{}://{}:{}{}", scheme, final_host, final_port, cp1250_path);
-                            if let Ok(()) = run_curl_download(&url_cp1250, &mut on_progress, &mut on_log) {
+                            if let Ok(()) = run_curl_download(&url_cp1250, should_resume, &mut on_progress, &mut on_log) {
                                 return Ok(());
                             }
                         }
@@ -1088,6 +1658,9 @@ where
                     }
                 }
             }
+        }
+        Protocol::S3 | Protocol::WebDav => {
+            Err(format!("{} download requires cloud client integration", final_proto.label()))
         }
     }
 }
@@ -1297,6 +1870,7 @@ pub fn parse_unix_ls_output(raw: &str, remote_dir: &str, show_hidden: bool) -> V
             path: parent,
             is_dir: true,
             is_symlink: false,
+            symlink_target: None,
             size: 0,
             modified: "".to_string(),
             modified_ts: i64::MAX,
@@ -1365,15 +1939,14 @@ pub fn parse_unix_ls_output(raw: &str, remote_dir: &str, show_hidden: bool) -> V
             };
 
             let raw_clean = raw_name.trim_end_matches(['/', '\\']).to_string();
-            let name = if is_symlink {
-                raw_clean
-                    .split(" -> ")
-                    .next()
-                    .unwrap_or(&raw_clean)
-                    .trim()
-                    .to_string()
+            let (name, symlink_target) = if is_symlink {
+                if let Some((n, target)) = raw_clean.split_once(" -> ") {
+                    (n.trim().to_string(), Some(target.trim().to_string()))
+                } else {
+                    (raw_clean, None)
+                }
             } else {
-                raw_clean
+                (raw_clean, None)
             };
 
             if name == "." || name == ".." {
@@ -1394,6 +1967,7 @@ pub fn parse_unix_ls_output(raw: &str, remote_dir: &str, show_hidden: bool) -> V
                 path,
                 is_dir,
                 is_symlink,
+                symlink_target,
                 size: if is_dir { 0 } else { size },
                 modified: modified.clone(),
                 modified_ts: parse_datetime_to_ts(&modified),
@@ -1445,6 +2019,7 @@ pub fn parse_unix_ls_output(raw: &str, remote_dir: &str, show_hidden: bool) -> V
                     path,
                     is_dir: true,
                     is_symlink: false,
+                    symlink_target: None,
                     size: 0,
                     modified: modified.clone(),
                     modified_ts: parse_datetime_to_ts(&modified),
@@ -1501,6 +2076,7 @@ pub fn parse_unix_ls_output(raw: &str, remote_dir: &str, show_hidden: bool) -> V
                     path,
                     is_dir: false,
                     is_symlink: false,
+                    symlink_target: None,
                     size,
                     modified: modified.clone(),
                     modified_ts: parse_datetime_to_ts(&modified),
@@ -1556,19 +2132,19 @@ pub fn run_remote_ssh_cmd(
     } else {
         format!("{}@{}", username, host)
     };
-    let output = Command::new("/usr/bin/ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=8",
-            "-p",
-            &port.to_string(),
-            &target,
-            remote_cmd,
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("/usr/bin/ssh");
+    append_ssh_args(&mut cmd, host, port, username, None, false);
+    cmd.args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-p",
+        &port.to_string(),
+        &target,
+        remote_cmd,
+    ]);
+    let output = cmd.output().map_err(|e| e.to_string())?;
     if output.status.success() {
         Ok(())
     } else {
@@ -1662,6 +2238,14 @@ pub fn remote_mkdir(
             let quote = format!("MKD {}", full_remote_path);
             run_remote_ftp_quote(protocol, host, port, username, password, &[&quote])
         }
+        Protocol::S3 => {
+            let cfg = build_s3_config(host, port, username, password);
+            cloud::s3_mkdir(&cfg, full_remote_path)
+        }
+        Protocol::WebDav => {
+            let cfg = build_webdav_config(host, port, username, password);
+            cloud::webdav_mkdir(&cfg, full_remote_path)
+        }
     }
 }
 
@@ -1693,6 +2277,13 @@ pub fn remote_rename(
             let q2 = format!("RNTO {}", new_path);
             run_remote_ftp_quote(protocol, host, port, username, password, &[&q1, &q2])
         }
+        Protocol::S3 => {
+            Err("S3 rename is not directly supported (copy + delete required)".to_string())
+        }
+        Protocol::WebDav => {
+            let cfg = build_webdav_config(host, port, username, password);
+            cloud::webdav_rename(&cfg, old_path, new_path)
+        }
     }
 }
 
@@ -1720,6 +2311,14 @@ pub fn remote_delete(
             }
             let q_dir = format!("RMD {}", remote_path);
             run_remote_ftp_quote(protocol, host, port, username, password, &[&q_dir])
+        }
+        Protocol::S3 => {
+            let cfg = build_s3_config(host, port, username, password);
+            cloud::s3_delete(&cfg, remote_path)
+        }
+        Protocol::WebDav => {
+            let cfg = build_webdav_config(host, port, username, password);
+            cloud::webdav_delete(&cfg, remote_path)
         }
     }
 }
@@ -1752,6 +2351,9 @@ pub fn remote_chmod(
             let quote = format!("SITE CHMOD {:04o} {}", octal_mode, remote_path);
             run_remote_ftp_quote(protocol, host, port, username, password, &[&quote])
         }
+        Protocol::S3 | Protocol::WebDav => {
+            Err(format!("{} chmod is not supported", protocol.label()))
+        }
     }
 }
 
@@ -1772,15 +2374,21 @@ pub fn calculate_remote_dir_size(
         let _ = detected_proto;
         let final_port = parsed_port.unwrap_or(port);
         let final_host = if clean_host.is_empty() { host } else { &clean_host };
-        let mut cmd = std::process::Command::new("ssh");
+        let target = if username.is_empty() {
+            final_host.to_string()
+        } else {
+            format!("{}@{}", username, final_host)
+        };
+        let mut cmd = Command::new("/usr/bin/ssh");
+        append_ssh_args(&mut cmd, final_host, final_port, username, None, false);
         cmd.arg("-p")
             .arg(final_port.to_string())
             .arg("-o")
             .arg("BatchMode=yes")
             .arg("-o")
             .arg("ConnectTimeout=3")
-            .arg(format!("{}@{}", username, final_host))
-            .arg(format!("du -sk \"{}\"", remote_path));
+            .arg(&target)
+            .arg(format!("du -sk {}", shell_single_quote(remote_path)));
         if let Ok(out) = cmd.output() {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout);
@@ -1816,6 +2424,335 @@ pub fn calculate_remote_dir_size(
         }
     }
     Ok(total)
+}
+
+/// Creates a symbolic link on a remote host via SSH (`ln -s -- <target> <link_path>`).
+pub fn remote_create_symlink(
+    protocol: Protocol,
+    host: &str,
+    port: u16,
+    username: &str,
+    _password: Option<&str>,
+    target: &str,
+    link_path: &str,
+) -> Result<(), String> {
+    if is_demo_host(host) {
+        return Ok(());
+    }
+    match protocol {
+        Protocol::Sftp | Protocol::Scp => {
+            let (_detected_proto, clean_host, parsed_port, _) = sanitize_host_and_path(host);
+            let final_host = if clean_host.is_empty() { host } else { &clean_host };
+            let final_port = parsed_port.unwrap_or(port);
+            let cmd = format!(
+                "ln -s -- {} {}",
+                shell_single_quote(target),
+                shell_single_quote(link_path)
+            );
+            run_remote_ssh_cmd(final_host, final_port, username, &cmd)
+        }
+        Protocol::Ftp
+        | Protocol::FtpsExplicit
+        | Protocol::FtpsImplicit
+        | Protocol::S3
+        | Protocol::WebDav => Err(format!(
+            "{} does not support creating symbolic links",
+            protocol.label()
+        )),
+    }
+}
+
+/// Spawns `ssh` running `tail -n 100 -f <remote_path>` and streams stdout lines
+/// to `on_line` on a background thread until `stop_flag` is set to `true`.
+pub fn spawn_remote_tail(
+    host: &str,
+    port: u16,
+    username: &str,
+    _password: Option<&str>,
+    remote_path: &str,
+    stop_flag: Arc<AtomicBool>,
+    mut on_line: impl FnMut(String) + Send + 'static,
+) -> Result<(), String> {
+    let (_detected_proto, clean_host, parsed_port, _) = sanitize_host_and_path(host);
+    let final_host = if clean_host.is_empty() { host } else { &clean_host };
+    let final_port = parsed_port.unwrap_or(port);
+    let target = if username.is_empty() {
+        final_host.to_string()
+    } else {
+        format!("{}@{}", username, final_host)
+    };
+    let remote_cmd = format!("tail -n 100 -f {}", shell_single_quote(remote_path));
+
+    let mut cmd = Command::new("/usr/bin/ssh");
+    append_ssh_args(&mut cmd, final_host, final_port, username, None, false);
+    cmd.args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ServerAliveInterval=30",
+        "-p",
+        &final_port.to_string(),
+        &target,
+        &remote_cmd,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn ssh tail: {}", e))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let reader_handle = std::thread::spawn(move || {
+        if let Some(out) = stdout {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(out);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    });
+
+    std::thread::spawn(move || {
+        let mut killed_by_flag = false;
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(line) => on_line(line),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+
+            if stop_flag.load(Ordering::Relaxed) {
+                killed_by_flag = true;
+                let _ = child.kill();
+                break;
+            }
+
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+        }
+
+        while let Ok(line) = rx.try_recv() {
+            on_line(line);
+        }
+
+        let status = child.wait().ok();
+        let _ = reader_handle.join();
+
+        if !killed_by_flag {
+            if let Some(st) = status {
+                if !st.success() {
+                    if let Some(mut err_pipe) = stderr {
+                        use std::io::Read;
+                        let mut buf = String::new();
+                        let _ = err_pipe.read_to_string(&mut buf);
+                        let trimmed = buf.trim();
+                        if !trimmed.is_empty() {
+                            on_line(format!("[stderr] {}", trimmed));
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
+/// Fetches up to `max_bytes` bytes of a remote file for preview.
+/// Returns `(bytes, truncated)` where `truncated` is `true` if the file exceeds `max_bytes`.
+pub fn fetch_remote_file_preview(
+    protocol: Protocol,
+    host: &str,
+    port: u16,
+    username: &str,
+    password: Option<&str>,
+    remote_path: &str,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    let probe_limit = max_bytes.saturating_add(1);
+
+    match protocol {
+        Protocol::Sftp | Protocol::Scp => {
+            let (_detected_proto, clean_host, parsed_port, _) = sanitize_host_and_path(host);
+            let final_host = if clean_host.is_empty() { host } else { &clean_host };
+            let final_port = parsed_port.unwrap_or(port);
+            let target = if username.is_empty() {
+                final_host.to_string()
+            } else {
+                format!("{}@{}", username, final_host)
+            };
+            let remote_cmd = format!(
+                "head -c {} {}",
+                probe_limit,
+                shell_single_quote(remote_path)
+            );
+            let mut cmd = Command::new("/usr/bin/ssh");
+            append_ssh_args(&mut cmd, final_host, final_port, username, None, false);
+            cmd.args([
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=8",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-p",
+                &final_port.to_string(),
+                &target,
+                &remote_cmd,
+            ]);
+            let output = cmd
+                .output()
+                .map_err(|e| format!("Failed to spawn ssh preview: {}", e))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    "Failed to fetch remote file preview".to_string()
+                } else {
+                    stderr
+                });
+            }
+            let mut data = output.stdout;
+            let truncated = data.len() > max_bytes;
+            if truncated {
+                data.truncate(max_bytes);
+            }
+            Ok((data, truncated))
+        }
+        Protocol::Ftp | Protocol::FtpsExplicit | Protocol::FtpsImplicit => {
+            let (_detected_proto, clean_host, parsed_port, _) = sanitize_host_and_path(host);
+            let final_host = if clean_host.is_empty() { host } else { &clean_host };
+            let final_port = parsed_port.unwrap_or(port);
+            let scheme = if protocol == Protocol::FtpsImplicit {
+                "ftps"
+            } else {
+                "ftp"
+            };
+            let clean_path = if remote_path.starts_with('/') {
+                remote_path.to_string()
+            } else {
+                format!("/{}", remote_path)
+            };
+            let url = format!(
+                "{}://{}:{}{}",
+                scheme,
+                final_host,
+                final_port,
+                percent_encode_path(&clean_path)
+            );
+            let pwd = password
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| read_password_from_keychain(final_host, username))
+                .unwrap_or_default();
+
+            let mut cmd = Command::new("/usr/bin/curl");
+            cmd.args([
+                "-sS",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "20",
+                "--disable-epsv",
+                "-Q",
+                "*OPTS UTF8 ON",
+                "--range",
+                &format!("0-{}", max_bytes),
+            ]);
+            if let Some(kbps) = bandwidth_limit_opt() {
+                cmd.args(["--limit-rate", &format!("{}K", kbps)]);
+            }
+            if protocol == Protocol::FtpsExplicit {
+                cmd.args(["--ssl", "--insecure"]);
+            } else if protocol == Protocol::FtpsImplicit {
+                cmd.args(["--ssl-reqd", "--insecure"]);
+            }
+            if !username.is_empty() {
+                if !pwd.is_empty() {
+                    cmd.args(["--user", &format!("{}:{}", username, pwd)]);
+                } else {
+                    cmd.args(["--user", username]);
+                }
+            }
+            cmd.arg(&url);
+            let output = cmd
+                .output()
+                .map_err(|e| format!("Failed to spawn curl preview: {}", e))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    "Failed to fetch FTP file preview".to_string()
+                } else {
+                    stderr
+                });
+            }
+            let mut data = output.stdout;
+            let truncated = data.len() > max_bytes;
+            if truncated {
+                data.truncate(max_bytes);
+            }
+            Ok((data, truncated))
+        }
+        Protocol::S3 | Protocol::WebDav => {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let tmp_path = std::env::temp_dir().join(format!(
+                "ruster_preview_{}_{}",
+                std::process::id(),
+                nanos
+            ));
+            let bw = bandwidth_limit_opt();
+            let dl_res = match protocol {
+                Protocol::S3 => {
+                    let cfg = build_s3_config(host, port, username, password);
+                    let key = remote_path.trim_start_matches('/');
+                    cloud::s3_download(&cfg, key, &tmp_path, bw, false)
+                }
+                Protocol::WebDav => {
+                    let cfg = build_webdav_config(host, port, username, password);
+                    cloud::webdav_download(&cfg, remote_path, &tmp_path, bw, false)
+                }
+                _ => unreachable!(),
+            };
+            if let Err(e) = dl_res {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+
+            let read_res = (|| -> Result<(Vec<u8>, bool), String> {
+                use std::io::Read;
+                let f = std::fs::File::open(&tmp_path)
+                    .map_err(|e| format!("Failed to read preview temp file: {}", e))?;
+                let mut buf = Vec::with_capacity(probe_limit.min(1024 * 1024));
+                f.take(probe_limit as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("Failed reading preview bytes: {}", e))?;
+                let truncated = buf.len() > max_bytes;
+                if truncated {
+                    buf.truncate(max_bytes);
+                }
+                Ok((buf, truncated))
+            })();
+            let _ = std::fs::remove_file(&tmp_path);
+            read_res
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1869,5 +2806,125 @@ mod tests {
         let unix_listing = "drwxr-xr-x 2 filip staff 4096 Oct 28 11:32 01  Pojmy  test.pdf\r\n";
         let entries_unix = parse_unix_ls_output(unix_listing, "/dir", false);
         assert_eq!(entries_unix[1].name, "01  Pojmy  test.pdf");
+    }
+
+    #[test]
+    fn test_parse_unix_ls_symlinks() {
+        let listing = "\
+total 16
+drwxr-xr-x  2 root root 4096 Jan 10 08:15 .
+drwxr-xr-x  5 root root 4096 Jan 10 08:00 ..
+lrwxrwxrwx  1 root root   12 Jan 10 08:15 app -> /var/www/app
+-rw-r--r--  1 root root  512 Jan 10 08:16 .env
+-rw-r--r--  1 root root 1024 Jan 10 08:17 index.html
+";
+        let entries = parse_unix_ls_output(listing, "/srv", false);
+        assert_eq!(entries.len(), 3); // "..", "app", "index.html"
+        assert_eq!(entries[0].name, "..");
+        assert_eq!(entries[0].path, "/");
+
+        let link = &entries[1];
+        assert_eq!(link.name, "app");
+        assert_eq!(link.path, "/srv/app");
+        assert!(link.is_symlink);
+        assert!(!link.is_dir);
+        assert_eq!(link.symlink_target.as_deref(), Some("/var/www/app"));
+        assert_eq!(link.permissions_str, "lrwxrwxrwx");
+
+        let entries_hidden = parse_unix_ls_output(listing, "/srv", true);
+        assert_eq!(entries_hidden.len(), 4);
+        assert!(entries_hidden.iter().any(|e| e.name == ".env"));
+    }
+
+    #[test]
+    fn test_bandwidth_limit_getter_setter() {
+        let prev = get_bandwidth_limit_kbps();
+        set_bandwidth_limit_kbps(0);
+        assert_eq!(get_bandwidth_limit_kbps(), 0);
+        assert_eq!(get_active_bandwidth_limit_kbps(), 0);
+        assert_eq!(bandwidth_limit_opt(), None);
+
+        set_active_bandwidth_limit_kbps(512);
+        assert_eq!(get_bandwidth_limit_kbps(), 512);
+        assert_eq!(get_active_bandwidth_limit_kbps(), 512);
+        assert_eq!(bandwidth_limit_opt(), Some(512));
+
+        set_bandwidth_limit_kbps(prev);
+    }
+
+    #[test]
+    fn test_cloud_entry_to_file_entry_conversion() {
+        let cloud_items = vec![
+            CloudEntry {
+                name: "assets".to_string(),
+                is_dir: true,
+                size: 0,
+                modified: "2025-03-10T12:34:56.000Z".to_string(),
+                etag: String::new(),
+            },
+            CloudEntry {
+                name: ".secret".to_string(),
+                is_dir: false,
+                size: 42,
+                modified: "2025-03-10T12:34:56.000Z".to_string(),
+                etag: "abc".to_string(),
+            },
+            CloudEntry {
+                name: "report.pdf".to_string(),
+                is_dir: false,
+                size: 4096,
+                modified: "Tue, 02 Jan 2025 11:00:00 GMT".to_string(),
+                etag: "etag-1".to_string(),
+            },
+        ];
+
+        let root_entries = cloud_entries_to_file_entries(cloud_items.clone(), "/", false);
+        assert_eq!(root_entries.len(), 2); // no "..", ".secret" filtered out
+        assert_eq!(root_entries[0].name, "assets");
+        assert_eq!(root_entries[0].path, "/assets");
+        assert!(root_entries[0].is_dir);
+        assert_eq!(root_entries[0].modified, "2025-03-10 12:34:56");
+        assert_eq!(root_entries[1].name, "report.pdf");
+        assert_eq!(root_entries[1].path, "/report.pdf");
+        assert_eq!(root_entries[1].size, 4096);
+        assert_eq!(root_entries[1].modified, "2025-01-02 11:00:00");
+        assert!(root_entries[1].modified_ts > 0);
+
+        let sub_entries = cloud_entries_to_file_entries(cloud_items, "/docs/2025", true);
+        assert_eq!(sub_entries.len(), 4); // ".." + 3 items
+        assert_eq!(sub_entries[0].name, "..");
+        assert_eq!(sub_entries[0].path, "/docs");
+        assert_eq!(sub_entries[1].path, "/docs/2025/assets");
+        assert_eq!(sub_entries[2].name, ".secret");
+    }
+
+    #[test]
+    fn test_session_opts_registry() {
+        set_session_ssh_opts("jump.test.local", 2222, "deploy", "bastion.local", "~/.ssh/id_test");
+        let (jump, key) = get_session_ssh_opts("JUMP.TEST.LOCAL", 2222, "deploy");
+        assert_eq!(jump, "bastion.local");
+        assert_eq!(key, "~/.ssh/id_test");
+
+        set_session_ssh_opts("jump.test.local", 2222, "deploy", "", "");
+        let (jump2, key2) = get_session_ssh_opts("jump.test.local", 2222, "deploy");
+        assert!(jump2.is_empty() && key2.is_empty());
+
+        set_session_cloud_opts("https://r2.test.local/", "auto", "my-bucket", true);
+        let s3_cfg = build_s3_config("r2.test.local", 443, "AK", Some("SK"));
+        assert_eq!(s3_cfg.endpoint, "https://r2.test.local");
+        assert_eq!(s3_cfg.region, "auto");
+        assert_eq!(s3_cfg.bucket, "my-bucket");
+        assert!(s3_cfg.path_style);
+        assert_eq!(s3_cfg.access_key, "AK");
+        assert_eq!(s3_cfg.secret_key, "SK");
+
+        let dav_cfg = build_webdav_config("dav.test.local/files", 443, "alice", Some("pw"));
+        assert_eq!(dav_cfg.base_url, "https://dav.test.local/files");
+    }
+
+    #[test]
+    fn test_shell_single_quote() {
+        assert_eq!(shell_single_quote("/tmp/a b"), "'/tmp/a b'");
+        assert_eq!(shell_single_quote("/tmp/it's"), "'/tmp/it'\\''s'");
     }
 }

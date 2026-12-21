@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-21
+
+### Added
+- **Pane Tabs (`Cmd+T`, `Cmd+W`)**:
+  - Added horizontal tab bars to both left and right panes with live directory/session titles, quick tab creation (`+`), switching, and closing.
+- **Built-in File Preview & macOS Quick Look (`Cmd+Y` / `F3`)**:
+  - Added a read-only file preview modal with line-numbered monospace text view, multi-protocol remote preview (SFTP, SCP, FTP, FTPS, S3, WebDAV), and native macOS Quick Look (`qlmanage -p`) integration for local files.
+- **Open in Terminal (`Cmd+Shift+T`) & Remote Live Tail (`tail -f`)**:
+  - Added native terminal launcher supporting Terminal.app, iTerm2, Ghostty, and Warp for both local folders and remote SSH directories (configurable in Settings).
+  - Added a **Live Tail** tab in the bottom panel with real-time remote `tail -f` streaming, Pause/Resume, Clear, and Stop controls.
+- **Symlink Management**:
+  - Displayed symlink indicators (`↗`) and resolved targets (`→ target`) in file lists, added a Create Symlink modal (local and remote SSH), and added a Follow Symlinks option in Directory Synchronization.
+- **SSH ControlMaster, ProxyJump & `known_hosts` Verification**:
+  - Enabled persistent SSH connection multiplexing (`ControlMaster`) with automatic cleanup on disconnect.
+  - Added ProxyJump (`-J`) and explicit SSH identity key (`-i`) support in Site Manager and `~/.ssh/config` import.
+  - Added interactive SSH host-key verification modal displaying SHA256 fingerprints for unknown or changed hosts before connecting.
+  - Added native SSH key file picker, `ssh-agent` key inspection (`ssh-add -l`), and `0600` key permission warning with one-click fix.
+- **S3 / Cloudflare R2 / MinIO & WebDAV Protocols**:
+  - Added zero-dependency S3-compatible (AWS SigV4) and WebDAV protocol support for browsing, uploading, downloading, creating folders, and deleting items.
+- **Bandwidth Throttling & Download Resume**:
+  - Added configurable transfer bandwidth limits (`scp -l`, `curl --limit-rate`) with a status pill in the bottom bar and automatic resume support (`curl -C -`) for partial downloads.
+- **Touch ID Lock, Encrypted Backup & macOS Notifications**:
+  - Added optional Touch ID lock (`LocalAuthentication`) for Site Manager.
+  - Added AES-256 PBKDF2 encrypted export/import of profiles, settings, and Keychain credentials.
+  - Added macOS Notification Center alerts on transfer batch completion/failure.
+- **In-App Self-Update & Universal Binary Support**:
+  - Added "Download & Install" self-updater in the Update modal with atomic `.app` bundle swap, `.bak` rollback, and relaunch.
+  - Added `--universal` (`arm64` + `x86_64` via `lipo`) packaging to `bundle.sh` and `.github/workflows/release.yml`.
+
+### Changed
+- **Modularized Application Architecture & Expanded Test Suite**:
+  - Refactored monolithic `src/app.rs` into focused submodules under `src/app/` (`mod.rs`, `navigation.rs`, `transfers.rs`, `actions.rs`, `modals.rs`, `remote_edit.rs`, `keyboard.rs`).
+  - Expanded automated unit test suite from 44 to 100 tests covering cloud SigV4/XML, SSH control, backup encryption, macOS integration, config persistence, rename, sync, diff, and update logic.
+  - Localized all new UI strings across all 10 supported languages.
+
 ## [0.4.16] - 2026-12-12
 
 ### Added

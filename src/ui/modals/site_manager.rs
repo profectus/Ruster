@@ -6,6 +6,45 @@ use crate::model::{ActiveModal, Protocol, SavedSiteProfile, SiteEditField, ENV_C
 use crate::ui::helpers::{render_selectable_field_value, FileTooltip};
 
 impl RusterView {
+    fn sync_drafts_from_site(&mut self, idx: usize) {
+        if let Some(site) = self.saved_sites.get(idx) {
+            self.draft_protocol = site.protocol;
+            self.draft_proxy_jump = site.proxy_jump.clone();
+            self.draft_ssh_key_path = site.ssh_key_path.clone();
+            self.draft_s3_region = if site.s3_region.is_empty() {
+                "us-east-1".to_string()
+            } else {
+                site.s3_region.clone()
+            };
+            self.draft_s3_bucket = site.s3_bucket.clone();
+            self.draft_s3_path_style = site.s3_path_style;
+            let key_path = site.ssh_key_path.clone();
+            self.refresh_key_perm_warning(&key_path);
+        }
+    }
+
+    fn refresh_key_perm_warning(&mut self, key_path: &str) {
+        let trimmed = key_path.trim();
+        if trimmed.is_empty() {
+            self.key_perm_warning = None;
+            return;
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            let home = std::env::var("HOME").unwrap_or_default();
+            std::path::PathBuf::from(home).join(rest)
+        } else {
+            std::path::PathBuf::from(trimmed)
+        };
+        match crate::ssh_control::check_key_permissions(&expanded) {
+            Ok(crate::ssh_control::KeyPermStatus::TooOpen { mode }) => {
+                self.key_perm_warning = Some(mode);
+            }
+            _ => {
+                self.key_perm_warning = None;
+            }
+        }
+    }
+
     pub fn render_site_manager_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.i18n();
         let fallback_site = SavedSiteProfile {
@@ -20,6 +59,11 @@ impl RusterView {
             auth_type: String::new(),
             env_color: 0x2563eb,
             max_connections: 2,
+            proxy_jump: String::new(),
+            ssh_key_path: String::new(),
+            s3_region: "us-east-1".to_string(),
+            s3_bucket: String::new(),
+            s3_path_style: false,
         };
         let selected_site = self
             .saved_sites
@@ -158,8 +202,137 @@ impl RusterView {
                                     .child(render_icon("icons/close.svg", 14.0, theme.c_icon_default())),
                             ),
                     )
-                    // --- BODY WORKSPACE (Sidebar + Right Form) ---
-                    .child(
+                    // --- BODY WORKSPACE (Touch ID lock OR Sidebar + Right Form) ---
+                    .when(self.touch_id_lock_sites && !self.sites_unlocked, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_4()
+                                .p_8()
+                                .child(
+                                    div()
+                                        .w(px(56.0))
+                                        .h(px(56.0))
+                                        .rounded(px(28.0))
+                                        .bg(if is_dark { rgb(0x1e3a8a) } else { rgb(0xdbeafe) })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(render_icon(
+                                            "icons/shield.svg",
+                                            26.0,
+                                            if is_dark { 0x60a5fa } else { 0x2563eb },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_primary())
+                                                .child(t.touch_id_lock_label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_secondary())
+                                                .child("Authenticate to access your saved server connections"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-unlock-sites-touch-id")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_5()
+                                        .py_2()
+                                        .rounded(px(6.0))
+                                        .bg(rgb(0x2563eb))
+                                        .hover(|s| s.bg(rgb(0x1d4ed8)))
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xffffff))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                let (tx, rx) = std::sync::mpsc::channel::<Result<bool, String>>();
+                                                std::thread::spawn(move || {
+                                                    let res = crate::macos_ext::authenticate_touch_id(
+                                                        "Unlock Ruster Site Manager",
+                                                    );
+                                                    let _ = tx.send(res);
+                                                });
+                                                cx.spawn(move |weak: gpui::WeakEntity<RusterView>, cx: &mut gpui::AsyncApp| {
+                                                    let mut cx = cx.clone();
+                                                    async move {
+                                                        loop {
+                                                            match rx.try_recv() {
+                                                                Ok(res) => {
+                                                                    let _ = weak.update(&mut cx, |view, cx| {
+                                                                        match res {
+                                                                            Ok(true) => {
+                                                                                view.sites_unlocked = true;
+                                                                                view.site_error_message = None;
+                                                                            }
+                                                                            Ok(false) => {
+                                                                                view.site_error_message = Some("Touch ID authentication was cancelled or unavailable.".to_string());
+                                                                            }
+                                                                            Err(err) => {
+                                                                                view.site_error_message = Some(err);
+                                                                            }
+                                                                        }
+                                                                        cx.notify();
+                                                                    });
+                                                                    break;
+                                                                }
+                                                                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                                                    cx.background_executor()
+                                                                        .timer(std::time::Duration::from_millis(50))
+                                                                        .await;
+                                                                }
+                                                                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                                                            }
+                                                        }
+                                                    }
+                                                })
+                                                .detach();
+                                                this.site_error_message = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(render_icon("icons/shield.svg", 14.0, 0xffffff))
+                                        .child(t.unlock_with_touch_id()),
+                                )
+                                .when_some(self.site_error_message.clone(), |err_el, err| {
+                                    err_el.child(
+                                        div()
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded(px(6.0))
+                                            .bg(if is_dark { rgb(0x451a1a) } else { rgb(0xfef2f2) })
+                                            .border_1()
+                                            .border_color(if is_dark { rgb(0x7f1d1d) } else { rgb(0xfecaca) })
+                                            .text_xs()
+                                            .text_color(if is_dark { rgb(0xfca5a5) } else { rgb(0xdc2626) })
+                                            .child(err),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(!(self.touch_id_lock_sites && !self.sites_unlocked), |el| {
+                        el.child(
                         div()
                             .flex_1()
                             .flex()
@@ -328,6 +501,7 @@ impl RusterView {
                                                             Some(site_group.clone())
                                                         };
                                                         this.draft_protocol = proto;
+                                                        this.sync_drafts_from_site(idx);
                                                         this.active_site_field = SiteEditField::Name;
                                                         this.site_password_input = this
                                                             .saved_sites
@@ -571,9 +745,20 @@ impl RusterView {
                                                                 auth_type: String::new(),
                                                                 env_color: 0x3b82f6,
                                                                 max_connections: 2,
+                                                                proxy_jump: String::new(),
+                                                                ssh_key_path: String::new(),
+                                                                s3_region: "us-east-1".to_string(),
+                                                                s3_bucket: String::new(),
+                                                                s3_path_style: false,
                                                             });
                                                             this.selected_site_idx = this.saved_sites.len() - 1;
                                                             this.draft_protocol = Protocol::Sftp;
+                                                            this.draft_proxy_jump.clear();
+                                                            this.draft_ssh_key_path.clear();
+                                                            this.draft_s3_region = "us-east-1".to_string();
+                                                            this.draft_s3_bucket.clear();
+                                                            this.draft_s3_path_style = false;
+                                                            this.key_perm_warning = None;
                                                             this.active_site_field = SiteEditField::Name;
                                                             this.site_cursor_pos = 0;
                                                             this.site_password_input.clear();
@@ -998,6 +1183,8 @@ impl RusterView {
                                                                             Protocol::FtpsExplicit,
                                                                             Protocol::FtpsImplicit,
                                                                             Protocol::Ftp,
+                                                                            Protocol::S3,
+                                                                            Protocol::WebDav,
                                                                         ].into_iter().enumerate().map(|(p_i, proto)| {
                                                                             let is_active = selected_site.protocol == proto;
                                                                             div()
@@ -1440,6 +1627,453 @@ impl RusterView {
                                                             ),
                                                     ),
                                             )
+                                            // 5. Protocol-specific options: SSH (SFTP/SCP)
+                                            .when(
+                                                matches!(selected_site.protocol, Protocol::Sftp | Protocol::Scp),
+                                                |el| {
+                                                    let ssh_key_for_fix = selected_site.ssh_key_path.clone();
+                                                    el.child(
+                                                        div()
+                                                            .p_3()
+                                                            .rounded(px(8.0))
+                                                            .bg(theme.modal_sidebar_bg())
+                                                            .border_1()
+                                                            .border_color(theme.border())
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_2p5()
+                                                            // ProxyJump
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_1()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                                            .text_color(theme.text_secondary())
+                                                                            .child(t.proxy_jump()),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id("edit-site-proxy-jump")
+                                                                            .min_w_0()
+                                                                            .overflow_hidden()
+                                                                            .cursor_text()
+                                                                            .px_2p5()
+                                                                            .py_1p5()
+                                                                            .rounded(px(6.0))
+                                                                            .bg(theme.modal_card_bg())
+                                                                            .border_1()
+                                                                            .border_color(if active_field == SiteEditField::ProxyJump {
+                                                                                theme.button_active_border()
+                                                                            } else {
+                                                                                theme.border()
+                                                                            })
+                                                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                                                                this.site_mouse_down(SiteEditField::ProxyJump, event);
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(render_selectable_field_value(
+                                                                                SiteEditField::ProxyJump,
+                                                                                &selected_site.proxy_jump,
+                                                                                active_field == SiteEditField::ProxyJump,
+                                                                                self.cursor_blink_visible,
+                                                                                self.site_cursor_pos,
+                                                                                selection_range,
+                                                                                "bastion@jump.example.com",
+                                                                                false,
+                                                                                is_dark,
+                                                                                field_layouts.clone(),
+                                                                            )),
+                                                                    ),
+                                                            )
+                                                            // SSH Key File + Browse
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_1()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                                            .text_color(theme.text_secondary())
+                                                                            .child(t.ssh_key_file()),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .child(
+                                                                                div()
+                                                                                    .id("edit-site-ssh-key")
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .overflow_hidden()
+                                                                                    .cursor_text()
+                                                                                    .px_2p5()
+                                                                                    .py_1p5()
+                                                                                    .rounded(px(6.0))
+                                                                                    .bg(theme.modal_card_bg())
+                                                                                    .border_1()
+                                                                                    .border_color(if active_field == SiteEditField::SshKeyPath {
+                                                                                        theme.button_active_border()
+                                                                                    } else {
+                                                                                        theme.border()
+                                                                                    })
+                                                                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                                                                        this.site_mouse_down(SiteEditField::SshKeyPath, event);
+                                                                                        cx.notify();
+                                                                                    }))
+                                                                                    .child(render_selectable_field_value(
+                                                                                        SiteEditField::SshKeyPath,
+                                                                                        &selected_site.ssh_key_path,
+                                                                                        active_field == SiteEditField::SshKeyPath,
+                                                                                        self.cursor_blink_visible,
+                                                                                        self.site_cursor_pos,
+                                                                                        selection_range,
+                                                                                        "~/.ssh/id_ed25519",
+                                                                                        false,
+                                                                                        is_dark,
+                                                                                        field_layouts.clone(),
+                                                                                    )),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id("btn-browse-ssh-key")
+                                                                                    .flex_shrink_0()
+                                                                                    .cursor_pointer()
+                                                                                    .px_2p5()
+                                                                                    .py_1p5()
+                                                                                    .rounded(px(6.0))
+                                                                                    .bg(theme.button_bg())
+                                                                                    .border_1()
+                                                                                    .border_color(theme.border())
+                                                                                    .text_xs()
+                                                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                    .text_color(theme.text_primary())
+                                                                                    .hover(|s| s.bg(theme.button_hover_bg()))
+                                                                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                                                                        if let Some(path) = crate::macos_ext::pick_ssh_key_file() {
+                                                                                            let path_str = path.to_string_lossy().to_string();
+                                                                                            this.draft_ssh_key_path = path_str.clone();
+                                                                                            if let Some(s) = this.saved_sites.get_mut(this.selected_site_idx) {
+                                                                                                s.ssh_key_path = path_str.clone();
+                                                                                            }
+                                                                                            this.refresh_key_perm_warning(&path_str);
+                                                                                            cx.notify();
+                                                                                        }
+                                                                                    }))
+                                                                                    .child(t.browse_key()),
+                                                                            ),
+                                                                    ),
+                                                            )
+                                                            // Key permission warning banner
+                                                            .when_some(self.key_perm_warning, |warn_el, mode| {
+                                                                warn_el.child(
+                                                                    div()
+                                                                        .px_2p5()
+                                                                        .py_2()
+                                                                        .rounded(px(6.0))
+                                                                        .bg(if is_dark { rgba(0xf59e0b22) } else { rgb(0xfffbeb) })
+                                                                        .border_1()
+                                                                        .border_color(if is_dark { rgb(0x92400e) } else { rgb(0xfcd34d) })
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_between()
+                                                                        .gap_2()
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .gap_1p5()
+                                                                                .text_xs()
+                                                                                .text_color(if is_dark { rgb(0xfcd34d) } else { rgb(0x92400e) })
+                                                                                .child(render_icon("icons/alert-circle.svg", 13.0, if is_dark { 0xfcd34d } else { 0xd97706 }))
+                                                                                .child(format!("{} (0{:o})", t.key_perm_warning(), mode)),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .id("btn-fix-ssh-key-perms")
+                                                                                .flex_shrink_0()
+                                                                                .cursor_pointer()
+                                                                                .px_2()
+                                                                                .py_1()
+                                                                                .rounded(px(4.0))
+                                                                                .bg(rgb(0xd97706))
+                                                                                .hover(|s| s.bg(rgb(0xb45309)))
+                                                                                .text_xs()
+                                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                .text_color(rgb(0xffffff))
+                                                                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                                                                    let trimmed = ssh_key_for_fix.trim();
+                                                                                    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+                                                                                        let home = std::env::var("HOME").unwrap_or_default();
+                                                                                        std::path::PathBuf::from(home).join(rest)
+                                                                                    } else {
+                                                                                        std::path::PathBuf::from(trimmed)
+                                                                                    };
+                                                                                    if let Ok(()) = crate::ssh_control::fix_key_permissions(&expanded) {
+                                                                                        this.key_perm_warning = None;
+                                                                                        this.site_notice = Some((
+                                                                                            "SSH key permissions updated to 0600.".to_string(),
+                                                                                            SiteNoticeKind::Success,
+                                                                                        ));
+                                                                                    } else {
+                                                                                        this.site_notice = Some((
+                                                                                            "Failed to update SSH key permissions.".to_string(),
+                                                                                            SiteNoticeKind::Error,
+                                                                                        ));
+                                                                                    }
+                                                                                    cx.notify();
+                                                                                }))
+                                                                                .child("Fix (0600)"),
+                                                                        ),
+                                                                )
+                                                            })
+                                                            // SSH Agent row
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_1p5()
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                    .text_color(theme.text_secondary())
+                                                                                    .child(t.ssh_agent_keys()),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id("btn-refresh-ssh-agent")
+                                                                                    .cursor_pointer()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_1()
+                                                                                    .px_2()
+                                                                                    .py_0p5()
+                                                                                    .rounded(px(4.0))
+                                                                                    .bg(theme.button_bg())
+                                                                                    .border_1()
+                                                                                    .border_color(theme.border())
+                                                                                    .text_xs()
+                                                                                    .text_color(theme.text_primary())
+                                                                                    .hover(|s| s.bg(theme.button_hover_bg()))
+                                                                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                                                                        this.agent_keys = crate::ssh_control::list_agent_keys();
+                                                                                        cx.notify();
+                                                                                    }))
+                                                                                    .child(render_icon("icons/sync.svg", 11.0, theme.c_icon_default()))
+                                                                                    .child("SSH Agent"),
+                                                                            ),
+                                                                    )
+                                                                    .when(!self.agent_keys.is_empty(), |ak_el| {
+                                                                        ak_el.child(
+                                                                            div()
+                                                                                .flex()
+                                                                                .flex_col()
+                                                                                .gap_1()
+                                                                                .children(self.agent_keys.iter().map(|k| {
+                                                                                    div()
+                                                                                        .px_2()
+                                                                                        .py_1()
+                                                                                        .rounded(px(4.0))
+                                                                                        .bg(theme.modal_card_bg())
+                                                                                        .border_1()
+                                                                                        .border_color(theme.border_subtle())
+                                                                                        .flex()
+                                                                                        .items_center()
+                                                                                        .justify_between()
+                                                                                        .gap_2()
+                                                                                        .text_xs()
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .flex_1()
+                                                                                                .min_w_0()
+                                                                                                .overflow_hidden()
+                                                                                                .text_ellipsis()
+                                                                                                .whitespace_nowrap()
+                                                                                                .text_color(theme.text_primary())
+                                                                                                .child(if k.comment.is_empty() {
+                                                                                                    k.fingerprint.clone()
+                                                                                                } else {
+                                                                                                    format!("{} ({})", k.comment, k.key_type)
+                                                                                                }),
+                                                                                        )
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .flex_shrink_0()
+                                                                                                .text_color(theme.text_muted())
+                                                                                                .child(format!("{}b", k.bits)),
+                                                                                        )
+                                                                                })),
+                                                                        )
+                                                                    }),
+                                                            ),
+                                                    )
+                                                },
+                                            )
+                                            // 5b. Protocol-specific options: S3
+                                            .when(selected_site.protocol == Protocol::S3, |el| {
+                                                let path_style = selected_site.s3_path_style;
+                                                el.child(
+                                                    div()
+                                                        .p_3()
+                                                        .rounded(px(8.0))
+                                                        .bg(theme.modal_sidebar_bg())
+                                                        .border_1()
+                                                        .border_color(theme.border())
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_2p5()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .gap_3()
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .gap_1()
+                                                                        .child(
+                                                                            div()
+                                                                                .text_xs()
+                                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                .text_color(theme.text_secondary())
+                                                                                .child(t.s3_region()),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .id("edit-site-s3-region")
+                                                                                .min_w_0()
+                                                                                .overflow_hidden()
+                                                                                .cursor_text()
+                                                                                .px_2p5()
+                                                                                .py_1p5()
+                                                                                .rounded(px(6.0))
+                                                                                .bg(theme.modal_card_bg())
+                                                                                .border_1()
+                                                                                .border_color(if active_field == SiteEditField::S3Region {
+                                                                                    theme.button_active_border()
+                                                                                } else {
+                                                                                    theme.border()
+                                                                                })
+                                                                                .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                                                                    this.site_mouse_down(SiteEditField::S3Region, event);
+                                                                                    cx.notify();
+                                                                                }))
+                                                                                .child(render_selectable_field_value(
+                                                                                    SiteEditField::S3Region,
+                                                                                    &selected_site.s3_region,
+                                                                                    active_field == SiteEditField::S3Region,
+                                                                                    self.cursor_blink_visible,
+                                                                                    self.site_cursor_pos,
+                                                                                    selection_range,
+                                                                                    "us-east-1",
+                                                                                    false,
+                                                                                    is_dark,
+                                                                                    field_layouts.clone(),
+                                                                                )),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .gap_1()
+                                                                        .child(
+                                                                            div()
+                                                                                .text_xs()
+                                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                .text_color(theme.text_secondary())
+                                                                                .child(t.s3_bucket()),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .id("edit-site-s3-bucket")
+                                                                                .min_w_0()
+                                                                                .overflow_hidden()
+                                                                                .cursor_text()
+                                                                                .px_2p5()
+                                                                                .py_1p5()
+                                                                                .rounded(px(6.0))
+                                                                                .bg(theme.modal_card_bg())
+                                                                                .border_1()
+                                                                                .border_color(if active_field == SiteEditField::S3Bucket {
+                                                                                    theme.button_active_border()
+                                                                                } else {
+                                                                                    theme.border()
+                                                                                })
+                                                                                .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                                                                    this.site_mouse_down(SiteEditField::S3Bucket, event);
+                                                                                    cx.notify();
+                                                                                }))
+                                                                                .child(render_selectable_field_value(
+                                                                                    SiteEditField::S3Bucket,
+                                                                                    &selected_site.s3_bucket,
+                                                                                    active_field == SiteEditField::S3Bucket,
+                                                                                    self.cursor_blink_visible,
+                                                                                    self.site_cursor_pos,
+                                                                                    selection_range,
+                                                                                    "my-bucket",
+                                                                                    false,
+                                                                                    is_dark,
+                                                                                    field_layouts.clone(),
+                                                                                )),
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("btn-toggle-s3-path-style")
+                                                                .cursor_pointer()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                                                    if let Some(s) = this.saved_sites.get_mut(this.selected_site_idx) {
+                                                                        s.s3_path_style = !s.s3_path_style;
+                                                                        this.draft_s3_path_style = s.s3_path_style;
+                                                                    }
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(
+                                                                    div()
+                                                                        .w(px(15.0))
+                                                                        .h(px(15.0))
+                                                                        .rounded(px(4.0))
+                                                                        .border_1()
+                                                                        .border_color(if path_style { rgb(0x2563eb) } else { theme.border_strong() })
+                                                                        .bg(if path_style { rgb(0x2563eb) } else { theme.input_bg() })
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .when(path_style, |chk| {
+                                                                            chk.child(render_icon("icons/check.svg", 10.0, 0xffffff))
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(theme.text_primary())
+                                                                        .child(t.s3_path_style()),
+                                                                ),
+                                                        ),
+                                                )
+                                            })
                                             // Status / Notice / Error Alerts
                                             .when_some(self.site_notice.clone(), |el, (msg, kind)| {
                                                 let (bg, border, text_color, icon_str) = match kind {
@@ -1543,6 +2177,8 @@ impl RusterView {
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         cx.listener(|this, _, _, cx| {
+                                                            let sel = this.selected_site_idx;
+                                                            this.sync_drafts_from_site(sel);
                                                             this.sort_saved_sites();
                                                             let _ = save_sites_to_disk(&this.saved_sites);
                                                             if let Some(site) = this.saved_sites.get(this.selected_site_idx) {
@@ -1611,7 +2247,8 @@ impl RusterView {
                                             ),
                                     ),
                             ),
-                    ),
+                    )
+                    }),
             )
     }
 }

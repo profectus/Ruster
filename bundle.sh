@@ -1,15 +1,40 @@
 #!/bin/bash
 set -e
 
-echo "==> Building Ruster (Release)..."
-cargo build --release
+UNIVERSAL="${UNIVERSAL:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --universal)
+            UNIVERSAL=1
+            ;;
+        *)
+            echo "Unknown option: $arg"
+            echo "Usage: $0 [--universal]"
+            exit 1
+            ;;
+    esac
+done
 
-echo "==> Packaging Ruster.app bundle..."
 APP_DIR="target/release/Ruster.app"
 mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
 
-cp target/release/ruster "$APP_DIR/Contents/MacOS/ruster"
+if [ "$UNIVERSAL" = "1" ]; then
+    echo "==> Building Ruster (Universal Release: arm64 + x86_64)..."
+    cargo build --release --target aarch64-apple-darwin
+    cargo build --release --target x86_64-apple-darwin
+    echo "==> Merging binaries with lipo..."
+    lipo -create \
+        -output "$APP_DIR/Contents/MacOS/ruster" \
+        target/aarch64-apple-darwin/release/ruster \
+        target/x86_64-apple-darwin/release/ruster
+else
+    echo "==> Building Ruster (Release)..."
+    cargo build --release
+    cp target/release/ruster "$APP_DIR/Contents/MacOS/ruster"
+fi
+
+echo "==> Packaging Ruster.app bundle..."
 cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
 chmod +x "$APP_DIR/Contents/MacOS/ruster"
 

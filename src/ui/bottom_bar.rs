@@ -1,10 +1,42 @@
+use std::sync::atomic::Ordering;
 use gpui::{div, prelude::*, px, rgb, rgba, Context, IntoElement, MouseButton, MouseDownEvent};
 use crate::app::RusterView;
 use crate::icons::{get_file_icon, render_icon};
-use crate::model::{format_bytes, ServerLogKind, TransferDirection, TransferQueueItem, TransferStatus};
+use crate::model::{
+    format_bytes, BottomPanelTab, ServerLogKind, TransferDirection, TransferQueueItem,
+    TransferStatus,
+};
 use crate::theme::Theme;
 
 impl RusterView {
+    pub(crate) fn toggle_live_tail_pause(&mut self, cx: &mut Context<Self>) {
+        self.live_tail_state.paused = !self.live_tail_state.paused;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_live_tail(&mut self, cx: &mut Context<Self>) {
+        self.live_tail_state.lines.clear();
+        self.live_tail_state.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn stop_live_tail(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref flag) = self.live_tail_state.stop_flag {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.live_tail_state.active = false;
+        self.live_tail_state.paused = false;
+        self.live_tail_state.stop_flag = None;
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn open_live_tail_tab(&mut self, cx: &mut Context<Self>) {
+        self.show_queue = true;
+        self.bottom_tab = BottomPanelTab::LiveTail;
+        cx.notify();
+    }
+
     pub fn render_bottom_function_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.i18n();
         let theme = self.theme();
@@ -124,7 +156,66 @@ impl RusterView {
     pub fn render_transfer_queue_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.i18n();
         let theme = self.theme();
+        let is_dark = theme.is_dark();
         let show_log = self.show_transfer_log;
+        let current_tab = self.bottom_tab;
+        let is_split_active = current_tab == BottomPanelTab::Split
+            || (current_tab == BottomPanelTab::Transfers && show_log);
+        let is_transfers_active = current_tab == BottomPanelTab::Transfers && !show_log;
+        let is_console_active = current_tab == BottomPanelTab::Console;
+        let is_tail_active = current_tab == BottomPanelTab::LiveTail;
+        let tail_is_live = self.live_tail_state.active && !self.live_tail_state.paused;
+        let bw_limit_kbps = self.bandwidth_limit_kbps;
+
+        let render_tab_btn = |id: &'static str,
+                              label: String,
+                              active: bool,
+                              dot_color: Option<u32>,
+                              cx: &mut Context<Self>,
+                              handler: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(px(18.0))
+                .px_2()
+                .rounded(px(3.0))
+                .bg(if active {
+                    theme.button_active_bg()
+                } else {
+                    rgba(0x00000000)
+                })
+                .border_1()
+                .border_color(if active {
+                    theme.button_active_border()
+                } else {
+                    rgba(0x00000000)
+                })
+                .when(!active, |el| el.hover(|s| s.bg(theme.button_hover_bg())))
+                .text_xs()
+                .font_weight(if active {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    theme.text_accent()
+                } else {
+                    theme.text_secondary()
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        handler(this, cx);
+                    }),
+                )
+                .when_some(dot_color, |el, c| {
+                    el.child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(rgb(c)))
+                })
+                .child(label)
+        };
 
         div()
             .flex()
@@ -138,7 +229,7 @@ impl RusterView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(24.0))
+                    .h(px(26.0))
                     .px_2()
                     .bg(theme.top_bar_bg())
                     .border_b_1()
@@ -147,15 +238,61 @@ impl RusterView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
                             .child(render_icon("icons/transfer.svg", 12.0, theme.c_icon_active()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_primary())
-                                    .child(t.transfer_queue_title()),
-                            )
+                            .child(render_tab_btn(
+                                "bottom-tab-transfers",
+                                t.transfer_queue_title().to_string(),
+                                is_transfers_active,
+                                None,
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.bottom_tab = BottomPanelTab::Transfers;
+                                    this.show_transfer_log = false;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_tab_btn(
+                                "bottom-tab-console",
+                                "Console".to_string(),
+                                is_console_active,
+                                None,
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.bottom_tab = BottomPanelTab::Console;
+                                    this.show_transfer_log = false;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_tab_btn(
+                                "bottom-tab-split",
+                                "Split".to_string(),
+                                is_split_active,
+                                None,
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.bottom_tab = BottomPanelTab::Split;
+                                    this.show_transfer_log = true;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_tab_btn(
+                                "bottom-tab-live-tail",
+                                t.live_tail().to_string(),
+                                is_tail_active,
+                                if tail_is_live {
+                                    Some(0x22c55e)
+                                } else if self.live_tail_state.paused && self.live_tail_state.active {
+                                    Some(0xf59e0b)
+                                } else {
+                                    None
+                                },
+                                cx,
+                                Box::new(|this, cx| {
+                                    this.bottom_tab = BottomPanelTab::LiveTail;
+                                    cx.notify();
+                                }),
+                            ))
                             .when(!self.transfer_queue.is_empty(), |el| {
                                 let active_count = self.transfer_queue.iter().filter(|i| !i.is_dir && i.status == TransferStatus::Transferring).count();
                                 let queued_count = self.transfer_queue.iter().filter(|i| !i.is_dir && i.status == TransferStatus::Queued).count();
@@ -166,6 +303,7 @@ impl RusterView {
                                 };
                                 el.child(
                                     div()
+                                        .ml_1()
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded(px(3.0))
@@ -181,6 +319,31 @@ impl RusterView {
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            // Bandwidth limit pill
+                            .when(bw_limit_kbps > 0, |el| {
+                                let bw_label = if bw_limit_kbps >= 1024 && bw_limit_kbps % 1024 == 0 {
+                                    format!("⚡ {} MB/s", bw_limit_kbps / 1024)
+                                } else if bw_limit_kbps >= 1024 {
+                                    format!("⚡ {:.1} MB/s", bw_limit_kbps as f64 / 1024.0)
+                                } else {
+                                    format!("⚡ {} KB/s", bw_limit_kbps)
+                                };
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(18.0))
+                                        .px_2()
+                                        .rounded(px(3.0))
+                                        .bg(if is_dark { rgb(0x422006) } else { rgb(0xfef3c7) })
+                                        .border_1()
+                                        .border_color(if is_dark { rgb(0x854d0e) } else { rgb(0xfcd34d) })
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(if is_dark { rgb(0xfcd34d) } else { rgb(0x92400e) })
+                                        .child(bw_label),
+                                )
+                            })
                             // Cancel / clear transfer queue button
                             .when(!self.transfer_queue.is_empty(), |el| {
                                 el.child(
@@ -193,50 +356,58 @@ impl RusterView {
                                         .px_2()
                                         .h(px(18.0))
                                         .rounded(px(3.0))
-                                        .bg(if theme.is_dark() { rgb(0x381212) } else { rgb(0xfee2e2) })
+                                        .bg(if is_dark { rgb(0x381212) } else { rgb(0xfee2e2) })
                                         .border_1()
-                                        .border_color(if theme.is_dark() { rgb(0x7f1d1d) } else { rgb(0xfca5a5) })
-                                        .hover(|s| s.bg(if theme.is_dark() { rgb(0x4c1d1d) } else { rgb(0xfecaca) }))
+                                        .border_color(if is_dark { rgb(0x7f1d1d) } else { rgb(0xfca5a5) })
+                                        .hover(|s| s.bg(if is_dark { rgb(0x4c1d1d) } else { rgb(0xfecaca) }))
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(if theme.is_dark() { rgb(0xfca5a5) } else { rgb(0xb91c1c) })
+                                        .text_color(if is_dark { rgb(0xfca5a5) } else { rgb(0xb91c1c) })
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
                                                 this.cancel_all_transfers(cx);
                                             }),
                                         )
-                                        .child(render_icon("icons/close.svg", 10.0, if theme.is_dark() { 0xfca5a5 } else { 0xb91c1c }))
+                                        .child(render_icon("icons/close.svg", 10.0, if is_dark { 0xfca5a5 } else { 0xb91c1c }))
                                         .child(t.btn_abort_transfer()),
                                 )
                             })
                             // Toggle transfer log button
-                            .child(
-                                div()
-                                    .id("btn-toggle-transfer-log")
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
-                                    .bg(if show_log { theme.button_active_bg() } else { theme.button_bg() })
-                                    .border_1()
-                                    .border_color(if show_log { theme.button_active_border() } else { theme.border() })
-                                    .hover(|s| s.bg(theme.button_hover_bg()))
-                                    .text_xs()
-                                    .text_color(if show_log { theme.text_accent() } else { theme.text_secondary() })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.show_transfer_log = !this.show_transfer_log;
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(render_icon("icons/file-text.svg", 10.0, if show_log { theme.c_icon_active() } else { theme.c_icon_secondary() }))
-                                    .child(if show_log { t.btn_hide_log() } else { t.btn_show_log() }),
-                            ),
+                            .when(!is_tail_active, |el| {
+                                el.child(
+                                    div()
+                                        .id("btn-toggle-transfer-log")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_2()
+                                        .h(px(18.0))
+                                        .rounded(px(3.0))
+                                        .bg(if is_split_active { theme.button_active_bg() } else { theme.button_bg() })
+                                        .border_1()
+                                        .border_color(if is_split_active { theme.button_active_border() } else { theme.border() })
+                                        .hover(|s| s.bg(theme.button_hover_bg()))
+                                        .text_xs()
+                                        .text_color(if is_split_active { theme.text_accent() } else { theme.text_secondary() })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                let next = !this.show_transfer_log;
+                                                this.show_transfer_log = next;
+                                                this.bottom_tab = if next {
+                                                    BottomPanelTab::Split
+                                                } else {
+                                                    BottomPanelTab::Transfers
+                                                };
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(render_icon("icons/file-text.svg", 10.0, if is_split_active { theme.c_icon_active() } else { theme.c_icon_secondary() }))
+                                        .child(if is_split_active { t.btn_hide_log() } else { t.btn_show_log() }),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -245,24 +416,265 @@ impl RusterView {
                     .flex()
                     .w_full()
                     .overflow_hidden()
+                    .when(is_tail_active, |el| {
+                        el.child(self.render_live_tail_panel(cx))
+                    })
+                    .when(is_console_active, |el| {
+                        el.child(
+                            div()
+                                .size_full()
+                                .overflow_hidden()
+                                .child(self.render_server_console()),
+                        )
+                    })
+                    .when(is_split_active, |el| {
+                        el.child(
+                            div()
+                                .w(gpui::DefiniteLength::Fraction(0.55))
+                                .h_full()
+                                .overflow_hidden()
+                                .child(self.render_transfers_list(cx)),
+                        )
+                        .child(div().w(px(1.0)).h_full().bg(theme.border()))
+                        .child(
+                            div()
+                                .w(gpui::DefiniteLength::Fraction(0.45))
+                                .h_full()
+                                .overflow_hidden()
+                                .child(self.render_server_console()),
+                        )
+                    })
+                    .when(is_transfers_active, |el| {
+                        el.child(
+                            div()
+                                .size_full()
+                                .overflow_hidden()
+                                .child(self.render_transfers_list(cx)),
+                        )
+                    }),
+            )
+    }
+
+    fn render_live_tail_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.i18n();
+        let theme = self.theme();
+        let is_dark = theme.is_dark();
+        let tail = &self.live_tail_state;
+        let has_file = !tail.file_path.is_empty();
+        let status_color = if tail.active && !tail.paused {
+            0x22c55e
+        } else if tail.active && tail.paused {
+            0xf59e0b
+        } else {
+            0x71717a
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.console_bg())
+            .overflow_hidden()
+            // Live Tail Header Bar
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(26.0))
+                    .px_2p5()
+                    .bg(theme.header_unfocused_bg())
+                    .border_b_1()
+                    .border_color(theme.border())
+                    .gap_2()
                     .child(
                         div()
-                            .when(!show_log, |el| el.w_full())
-                            .when(show_log, |el| el.w(gpui::DefiniteLength::Fraction(0.55)))
-                            .h_full()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
                             .overflow_hidden()
-                            .child(self.render_transfers_list(cx)),
-                    )
-                    .when(show_log, |el| {
-                        el.child(div().w(px(1.0)).h_full().bg(theme.border()))
                             .child(
                                 div()
-                                    .w(gpui::DefiniteLength::Fraction(0.45))
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .child(self.render_server_console()),
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded(px(3.5))
+                                    .flex_shrink_0()
+                                    .bg(rgb(status_color)),
                             )
-                    }),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .font_family(".AppleSystemUIFontMonospaced")
+                                    .text_color(if has_file {
+                                        theme.text_primary()
+                                    } else {
+                                        theme.text_muted()
+                                    })
+                                    .child(if has_file {
+                                        tail.file_path.clone()
+                                    } else {
+                                        t.tail_empty().to_string()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("btn-tail-pause-resume")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .h(px(18.0))
+                                    .px_2()
+                                    .rounded(px(3.0))
+                                    .bg(if tail.paused {
+                                        theme.button_active_bg()
+                                    } else {
+                                        theme.button_bg()
+                                    })
+                                    .border_1()
+                                    .border_color(if tail.paused {
+                                        theme.button_active_border()
+                                    } else {
+                                        theme.border()
+                                    })
+                                    .hover(|s| s.bg(theme.button_hover_bg()))
+                                    .text_xs()
+                                    .text_color(if tail.paused {
+                                        theme.text_accent()
+                                    } else {
+                                        theme.text_primary()
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.toggle_live_tail_pause(cx);
+                                        }),
+                                    )
+                                    .child(if tail.paused {
+                                        t.tail_resume()
+                                    } else {
+                                        t.tail_pause()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-tail-clear")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .h(px(18.0))
+                                    .px_2()
+                                    .rounded(px(3.0))
+                                    .bg(theme.button_bg())
+                                    .border_1()
+                                    .border_color(theme.border())
+                                    .hover(|s| s.bg(theme.button_hover_bg()))
+                                    .text_xs()
+                                    .text_color(theme.text_secondary())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.clear_live_tail(cx);
+                                        }),
+                                    )
+                                    .child("Clear"),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-tail-stop")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .h(px(18.0))
+                                    .px_2()
+                                    .rounded(px(3.0))
+                                    .bg(if is_dark { rgb(0x381212) } else { rgb(0xfee2e2) })
+                                    .border_1()
+                                    .border_color(if is_dark { rgb(0x7f1d1d) } else { rgb(0xfca5a5) })
+                                    .hover(|s| s.bg(if is_dark { rgb(0x4c1d1d) } else { rgb(0xfecaca) }))
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(if is_dark { rgb(0xfca5a5) } else { rgb(0xb91c1c) })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.stop_live_tail(cx);
+                                        }),
+                                    )
+                                    .child(t.tail_stop()),
+                            ),
+                    ),
+            )
+            // Optional error banner
+            .when_some(tail.error.clone(), |el, err| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2p5()
+                        .py_1()
+                        .bg(if is_dark { rgb(0x450a0a) } else { rgb(0xfef2f2) })
+                        .border_b_1()
+                        .border_color(if is_dark { rgb(0x7f1d1d) } else { rgb(0xfecaca) })
+                        .text_xs()
+                        .text_color(if is_dark { rgb(0xfca5a5) } else { rgb(0xb91c1c) })
+                        .child(render_icon(
+                            "icons/alert-circle.svg",
+                            12.0,
+                            if is_dark { 0xf87171 } else { 0xdc2626 },
+                        ))
+                        .child(err),
+                )
+            })
+            // Monospace log lines
+            .child(
+                if tail.lines.is_empty() {
+                    div()
+                        .id("live-tail-empty")
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(theme.text_muted())
+                        .child(t.tail_empty())
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("live-tail-scroll")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .children(tail.lines.iter().enumerate().map(|(i, line)| {
+                            div()
+                                .id(("tail-line", i))
+                                .font_family(".AppleSystemUIFontMonospaced")
+                                .text_size(px(11.0))
+                                .text_color(theme.text_primary())
+                                .whitespace_nowrap()
+                                .px_1()
+                                .hover(|s| s.bg(theme.button_hover_bg()))
+                                .child(line.clone())
+                        }))
+                        .into_any_element()
+                },
             )
     }
 }

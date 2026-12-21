@@ -277,4 +277,109 @@ mod tests {
         assert_eq!(diff[1].line_type, DiffLineType::Modified);
         assert_eq!(diff[2].line_type, DiffLineType::Added);
     }
+
+    #[test]
+    fn test_empty_inputs_and_insert_delete() {
+        assert!(compute_line_diff(&[], &[]).is_empty());
+
+        let b = vec!["a".to_string(), "b".to_string()];
+        let added = compute_line_diff(&[], &b);
+        assert_eq!(added.len(), 2);
+        assert!(added.iter().all(|l| l.line_type == DiffLineType::Added));
+        assert_eq!(added[0].left_line_num, None);
+        assert_eq!(added[0].right_line_num, Some(1));
+        assert_eq!(added[1].right_line_num, Some(2));
+
+        let deleted = compute_line_diff(&b, &[]);
+        assert_eq!(deleted.len(), 2);
+        assert!(deleted.iter().all(|l| l.line_type == DiffLineType::Deleted));
+        assert_eq!(deleted[0].left_line_num, Some(1));
+        assert_eq!(deleted[0].right_line_num, None);
+
+        // Insert in the middle preserves surrounding unchanged line numbers
+        let left = vec!["first".to_string(), "last".to_string()];
+        let right = vec!["first".to_string(), "mid".to_string(), "last".to_string()];
+        let mid_diff = compute_line_diff(&left, &right);
+        assert_eq!(mid_diff.len(), 3);
+        assert_eq!(mid_diff[0].line_type, DiffLineType::Unchanged);
+        assert_eq!(mid_diff[1].line_type, DiffLineType::Added);
+        assert_eq!(mid_diff[1].right_text, "mid");
+        assert_eq!(mid_diff[2].line_type, DiffLineType::Unchanged);
+        assert_eq!(mid_diff[2].left_line_num, Some(2));
+        assert_eq!(mid_diff[2].right_line_num, Some(3));
+    }
+
+    #[test]
+    fn test_fallback_fast_diff() {
+        let a = vec!["same".to_string(), "old".to_string(), "extra".to_string()];
+        let b = vec!["same".to_string(), "new".to_string()];
+        let diff = fallback_fast_diff(&a, &b);
+        assert_eq!(diff.len(), 3);
+        assert_eq!(diff[0].line_type, DiffLineType::Unchanged);
+        assert_eq!(diff[1].line_type, DiffLineType::Modified);
+        assert_eq!(diff[2].line_type, DiffLineType::Deleted);
+
+        let diff_added = fallback_fast_diff(&b, &a);
+        assert_eq!(diff_added[2].line_type, DiffLineType::Added);
+    }
+
+    #[test]
+    fn test_compare_files_text_binary_and_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "ruster_diff_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let t1 = dir.join("a.txt");
+        let t2 = dir.join("b.txt");
+        let t3 = dir.join("c.txt");
+        std::fs::write(&t1, "alpha\nbeta\n").unwrap();
+        std::fs::write(&t2, "alpha\nbeta\n").unwrap();
+        std::fs::write(&t3, "alpha\ngamma\ndelta\n").unwrap();
+
+        let same_txt = compare_files(&t1, &t2).unwrap();
+        assert!(!same_txt.is_binary);
+        assert!(same_txt.are_identical);
+        assert_eq!(same_txt.difference_count, 0);
+        assert_eq!(same_txt.file_a_name, "a.txt");
+        assert_eq!(same_txt.file_b_name, "b.txt");
+
+        let diff_txt = compare_files(&t1, &t3).unwrap();
+        assert!(!diff_txt.is_binary);
+        assert!(!diff_txt.are_identical);
+        assert_eq!(diff_txt.difference_count, 2);
+
+        // Multi-chunk binary files (> 64 KiB)
+        let mut bin_data = vec![0x42u8; 70_000];
+        bin_data[10] = 0; // null byte marks binary
+        let bin1 = dir.join("bin1.dat");
+        let bin2 = dir.join("bin2.dat");
+        let bin3 = dir.join("bin3.dat");
+        std::fs::write(&bin1, &bin_data).unwrap();
+        std::fs::write(&bin2, &bin_data).unwrap();
+        let mut bin_data_mod = bin_data.clone();
+        bin_data_mod[68_000] = 0x99;
+        std::fs::write(&bin3, &bin_data_mod).unwrap();
+
+        let same_bin = compare_files(&bin1, &bin2).unwrap();
+        assert!(same_bin.is_binary);
+        assert!(same_bin.are_identical);
+        assert_eq!(same_bin.difference_count, 0);
+        assert!(same_bin.diff_lines.is_empty());
+
+        let diff_bin = compare_files(&bin1, &bin3).unwrap();
+        assert!(diff_bin.is_binary);
+        assert!(!diff_bin.are_identical);
+        assert_eq!(diff_bin.difference_count, 1);
+
+        // Missing file errors
+        assert!(compare_files(&dir.join("nope.txt"), &t1).is_err());
+        assert!(compare_files(&t1, &dir.join("nope.txt")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

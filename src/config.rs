@@ -21,6 +21,10 @@ pub struct AppState {
     pub queue_panel_height: f32,
     pub theme: crate::theme::ThemeMode,
     pub locale: crate::i18n::Locale,
+    pub bandwidth_limit_kbps: u64,
+    pub notifications_enabled: bool,
+    pub touch_id_lock_sites: bool,
+    pub preferred_terminal: String,
 }
 
 pub fn config_dir() -> PathBuf {
@@ -118,6 +122,10 @@ pub fn load_app_state() -> AppState {
     let mut queue_panel_height = 140.0f32;
     let mut theme = crate::theme::ThemeMode::Light;
     let mut locale = crate::i18n::Locale::En;
+    let mut bandwidth_limit_kbps = 0u64;
+    let mut notifications_enabled = true;
+    let mut touch_id_lock_sites = false;
+    let mut preferred_terminal = String::new();
 
     if let Ok(content) = fs::read_to_string(state_file_path()) {
         for line in content.lines() {
@@ -198,6 +206,24 @@ pub fn load_app_state() -> AppState {
                     "locale" => {
                         locale = crate::i18n::Locale::from_code(v.trim());
                     }
+                    "bandwidth_limit_kbps" => {
+                        if let Ok(n) = v.trim().parse::<u64>() {
+                            bandwidth_limit_kbps = n;
+                        }
+                    }
+                    "notifications_enabled" => {
+                        if let Ok(b) = v.trim().parse::<bool>() {
+                            notifications_enabled = b;
+                        }
+                    }
+                    "touch_id_lock_sites" => {
+                        if let Ok(b) = v.trim().parse::<bool>() {
+                            touch_id_lock_sites = b;
+                        }
+                    }
+                    "preferred_terminal" => {
+                        preferred_terminal = v.trim().to_string();
+                    }
                     _ => {}
                 }
             }
@@ -219,7 +245,54 @@ pub fn load_app_state() -> AppState {
         queue_panel_height,
         theme,
         locale,
+        bandwidth_limit_kbps,
+        notifications_enabled,
+        touch_id_lock_sites,
+        preferred_terminal,
     }
+}
+
+pub fn serialize_app_state(
+    show_local_pane: bool,
+    show_hidden: bool,
+    show_function_bar: bool,
+    show_permissions: bool,
+    date_format: crate::model::DateFormat,
+    local_dir: &std::path::Path,
+    right_dir: &std::path::Path,
+    max_concurrent_transfers: usize,
+    editable_extensions: &str,
+    window_width: f32,
+    window_height: f32,
+    queue_panel_height: f32,
+    theme: crate::theme::ThemeMode,
+    locale: crate::i18n::Locale,
+    bandwidth_limit_kbps: u64,
+    notifications_enabled: bool,
+    touch_id_lock_sites: bool,
+    preferred_terminal: &str,
+) -> String {
+    format!(
+        "show_local_pane={}\nshow_hidden={}\nshow_function_bar={}\nshow_permissions={}\ndate_format={}\nlocal_dir={}\nright_dir={}\nmax_concurrent_transfers={}\neditable_extensions={}\nwindow_width={}\nwindow_height={}\nqueue_panel_height={}\ntheme={}\nlocale={}\nbandwidth_limit_kbps={}\nnotifications_enabled={}\ntouch_id_lock_sites={}\npreferred_terminal={}\n",
+        show_local_pane,
+        show_hidden,
+        show_function_bar,
+        show_permissions,
+        date_format.as_str(),
+        local_dir.to_string_lossy(),
+        right_dir.to_string_lossy(),
+        max_concurrent_transfers,
+        editable_extensions,
+        window_width.max(600.0),
+        window_height.max(400.0),
+        queue_panel_height.clamp(60.0, 800.0),
+        theme.as_str(),
+        locale.as_code(),
+        bandwidth_limit_kbps,
+        notifications_enabled,
+        touch_id_lock_sites,
+        preferred_terminal,
+    )
 }
 
 pub fn save_app_state(
@@ -237,33 +310,37 @@ pub fn save_app_state(
     queue_panel_height: f32,
     theme: crate::theme::ThemeMode,
     locale: crate::i18n::Locale,
+    bandwidth_limit_kbps: u64,
+    notifications_enabled: bool,
+    touch_id_lock_sites: bool,
+    preferred_terminal: &str,
 ) -> std::io::Result<()> {
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
-    let content = format!(
-        "show_local_pane={}\nshow_hidden={}\nshow_function_bar={}\nshow_permissions={}\ndate_format={}\nlocal_dir={}\nright_dir={}\nmax_concurrent_transfers={}\neditable_extensions={}\nwindow_width={}\nwindow_height={}\nqueue_panel_height={}\ntheme={}\nlocale={}\n",
+    let content = serialize_app_state(
         show_local_pane,
         show_hidden,
         show_function_bar,
         show_permissions,
-        date_format.as_str(),
-        local_dir.to_string_lossy(),
-        right_dir.to_string_lossy(),
+        date_format,
+        local_dir,
+        right_dir,
         max_concurrent_transfers,
         editable_extensions,
-        window_width.max(600.0),
-        window_height.max(400.0),
-        queue_panel_height.clamp(60.0, 800.0),
-        theme.as_str(),
-        locale.as_code(),
+        window_width,
+        window_height,
+        queue_panel_height,
+        theme,
+        locale,
+        bandwidth_limit_kbps,
+        notifications_enabled,
+        touch_id_lock_sites,
+        preferred_terminal,
     );
     fs::write(state_file_path(), content)
 }
 
-/// Loads saved sites from `~/.config/ruster/sites.conf`.
-pub fn load_saved_sites() -> Option<Vec<SavedSiteProfile>> {
-    let path = sites_file_path();
-    let content = fs::read_to_string(path).ok()?;
+fn parse_sites_content(content: &str, load_keychain: bool) -> Vec<SavedSiteProfile> {
     let mut sites = Vec::new();
 
     for line in content.lines() {
@@ -278,9 +355,11 @@ pub fn load_saved_sites() -> Option<Vec<SavedSiteProfile>> {
             let protocol = match parts[2] {
                 "SFTP" => Protocol::Sftp,
                 "SCP" => Protocol::Scp,
-                "FTPS Explicit" => Protocol::FtpsExplicit,
-                "FTPS Implicit" => Protocol::FtpsImplicit,
+                "FTPS (Explicit)" | "FTPS Explicit" => Protocol::FtpsExplicit,
+                "FTPS (Implicit)" | "FTPS Implicit" => Protocol::FtpsImplicit,
                 "FTP" => Protocol::Ftp,
+                "S3 / R2 / MinIO" | "S3" => Protocol::S3,
+                "WebDAV" | "DAV" => Protocol::WebDav,
                 _ => Protocol::Sftp,
             };
             let host = parts[3].to_string();
@@ -291,8 +370,24 @@ pub fn load_saved_sites() -> Option<Vec<SavedSiteProfile>> {
                 .unwrap_or(0x2563eb);
             let max_connections = parts.get(8).and_then(|p| p.parse::<usize>().ok()).unwrap_or(2).clamp(1, 10);
             let group = parts.get(9).map(|p| p.trim().to_string()).unwrap_or_default();
+            let proxy_jump = parts.get(10).map(|p| p.trim().to_string()).unwrap_or_default();
+            let ssh_key_path = parts.get(11).map(|p| p.trim().to_string()).unwrap_or_default();
+            let s3_region = parts
+                .get(12)
+                .map(|p| p.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "us-east-1".to_string());
+            let s3_bucket = parts.get(13).map(|p| p.trim().to_string()).unwrap_or_default();
+            let s3_path_style = parts
+                .get(14)
+                .and_then(|p| p.trim().parse::<bool>().ok())
+                .unwrap_or(false);
 
-            let password = read_password_from_keychain(&host, &username);
+            let password = if load_keychain {
+                read_password_from_keychain(&host, &username)
+            } else {
+                None
+            };
             sites.push(SavedSiteProfile {
                 name,
                 group,
@@ -305,9 +400,48 @@ pub fn load_saved_sites() -> Option<Vec<SavedSiteProfile>> {
                 auth_type,
                 env_color,
                 max_connections,
+                proxy_jump,
+                ssh_key_path,
+                s3_region,
+                s3_bucket,
+                s3_path_style,
             });
         }
     }
+
+    sites
+}
+
+fn serialize_sites(sites: &[SavedSiteProfile]) -> String {
+    let mut out = String::from("# Ruster Saved Connections\n");
+    for s in sites {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t0x{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            s.name.replace('\t', " "),
+            s.folder.replace('\t', " "),
+            s.protocol.label(),
+            s.host.replace('\t', ""),
+            s.port,
+            s.username.replace('\t', ""),
+            s.auth_type.replace('\t', " "),
+            s.env_color,
+            s.max_connections.clamp(1, 10),
+            s.group.replace('\t', " "),
+            s.proxy_jump.replace('\t', " "),
+            s.ssh_key_path.replace('\t', " "),
+            s.s3_region.replace('\t', " "),
+            s.s3_bucket.replace('\t', " "),
+            s.s3_path_style,
+        ));
+    }
+    out
+}
+
+/// Loads saved sites from `~/.config/ruster/sites.conf`.
+pub fn load_saved_sites() -> Option<Vec<SavedSiteProfile>> {
+    let path = sites_file_path();
+    let content = fs::read_to_string(path).ok()?;
+    let mut sites = parse_sites_content(&content, true);
 
     if sites.is_empty() {
         None
@@ -326,23 +460,7 @@ pub fn load_saved_sites() -> Option<Vec<SavedSiteProfile>> {
 pub fn save_sites_to_disk(sites: &[SavedSiteProfile]) -> std::io::Result<()> {
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
-    let mut out = String::from("# Ruster Saved Connections\n");
-    for s in sites {
-        out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t0x{:06x}\t{}\t{}\n",
-            s.name.replace('\t', " "),
-            s.folder.replace('\t', " "),
-            s.protocol.label(),
-            s.host.replace('\t', ""),
-            s.port,
-            s.username.replace('\t', ""),
-            s.auth_type.replace('\t', " "),
-            s.env_color,
-            s.max_connections.clamp(1, 10),
-            s.group.replace('\t', " "),
-        ));
-    }
-    fs::write(sites_file_path(), out)
+    fs::write(sites_file_path(), serialize_sites(sites))
 }
 
 #[allow(dead_code)]
@@ -363,12 +481,14 @@ pub fn parse_ssh_config_str(content: &str) -> Vec<SavedSiteProfile> {
     let mut user: Option<String> = None;
     let mut port: Option<u16> = None;
     let mut identity_file: Option<String> = None;
+    let mut proxy_jump: Option<String> = None;
 
     let flush_host = |alias: Option<String>,
                       hostname: Option<String>,
                       user: Option<String>,
                       port: Option<u16>,
                       identity_file: Option<String>,
+                      proxy_jump: Option<String>,
                       out: &mut Vec<SavedSiteProfile>| {
         if let Some(alias) = alias {
             if alias.contains('*') || alias.contains('?') {
@@ -377,6 +497,7 @@ pub fn parse_ssh_config_str(content: &str) -> Vec<SavedSiteProfile> {
             let host = hostname.unwrap_or_else(|| alias.clone());
             let username = user.unwrap_or_else(|| default_user.clone());
             let port = port.unwrap_or(22);
+            let ssh_key_path = identity_file.clone().unwrap_or_default();
             let auth_type = if let Some(id) = identity_file {
                 format!("SSH Key ({})", id)
             } else {
@@ -394,6 +515,11 @@ pub fn parse_ssh_config_str(content: &str) -> Vec<SavedSiteProfile> {
                 auth_type,
                 env_color: 0x059669,
                 max_connections: 2,
+                proxy_jump: proxy_jump.unwrap_or_default(),
+                ssh_key_path,
+                s3_region: "us-east-1".to_string(),
+                s3_bucket: String::new(),
+                s3_path_style: false,
             });
         }
     };
@@ -420,6 +546,7 @@ pub fn parse_ssh_config_str(content: &str) -> Vec<SavedSiteProfile> {
                     user.take(),
                     port.take(),
                     identity_file.take(),
+                    proxy_jump.take(),
                     &mut imported,
                 );
                 current_alias = Some(val.split_whitespace().next().unwrap_or(&val).to_string());
@@ -436,6 +563,9 @@ pub fn parse_ssh_config_str(content: &str) -> Vec<SavedSiteProfile> {
             "identityfile" => {
                 identity_file = Some(val);
             }
+            "proxyjump" => {
+                proxy_jump = Some(val);
+            }
             _ => {}
         }
     }
@@ -446,6 +576,7 @@ pub fn parse_ssh_config_str(content: &str) -> Vec<SavedSiteProfile> {
         user.take(),
         port.take(),
         identity_file.take(),
+        proxy_jump.take(),
         &mut imported,
     );
 
@@ -663,5 +794,148 @@ Host prod-app
         assert!(!loaded.contains(&PathBuf::from("/Users/test/Documents")));
 
         let _ = fs::remove_file(&temp);
+    }
+
+    #[test]
+    fn test_parse_ssh_config_proxy_jump_and_identity() {
+        let sample = r#"
+Host internal-db
+    HostName 10.20.30.40
+    User dbadmin
+    Port 2202
+    ProxyJump bastion.example.com:2222
+    IdentityFile ~/.ssh/internal_ed25519
+"#;
+        let sites = parse_ssh_config_str(sample);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].name, "internal-db");
+        assert_eq!(sites[0].host, "10.20.30.40");
+        assert_eq!(sites[0].username, "dbadmin");
+        assert_eq!(sites[0].port, 2202);
+        assert_eq!(sites[0].proxy_jump, "bastion.example.com:2222");
+        assert_eq!(sites[0].ssh_key_path, "~/.ssh/internal_ed25519");
+        assert_eq!(sites[0].auth_type, "SSH Key (~/.ssh/internal_ed25519)");
+        assert_eq!(sites[0].s3_region, "us-east-1");
+        assert_eq!(sites[0].s3_bucket, "");
+        assert!(!sites[0].s3_path_style);
+    }
+
+    #[test]
+    fn test_sites_serialization_roundtrip_and_legacy() {
+        let sites = vec![
+            SavedSiteProfile {
+                name: "Prod SSH".to_string(),
+                group: "Work".to_string(),
+                folder: "/srv/app".to_string(),
+                protocol: Protocol::Sftp,
+                host: "app.example.com".to_string(),
+                port: 2222,
+                username: "deploy".to_string(),
+                password: None,
+                auth_type: "SSH Key".to_string(),
+                env_color: 0xef4444,
+                max_connections: 4,
+                proxy_jump: "jump.example.com".to_string(),
+                ssh_key_path: "~/.ssh/id_prod".to_string(),
+                s3_region: "eu-central-1".to_string(),
+                s3_bucket: "".to_string(),
+                s3_path_style: false,
+            },
+            SavedSiteProfile {
+                name: "R2 Bucket".to_string(),
+                group: "Cloud".to_string(),
+                folder: "/assets".to_string(),
+                protocol: Protocol::S3,
+                host: "acct.r2.cloudflarestorage.com".to_string(),
+                port: 443,
+                username: "AKIAEXAMPLE".to_string(),
+                password: None,
+                auth_type: "Access Key".to_string(),
+                env_color: 0xf59e0b,
+                max_connections: 2,
+                proxy_jump: String::new(),
+                ssh_key_path: String::new(),
+                s3_region: "auto".to_string(),
+                s3_bucket: "my-bucket".to_string(),
+                s3_path_style: true,
+            },
+            SavedSiteProfile {
+                name: "Nextcloud".to_string(),
+                group: "Personal".to_string(),
+                folder: "/remote.php/webdav".to_string(),
+                protocol: Protocol::WebDav,
+                host: "cloud.example.com".to_string(),
+                port: 443,
+                username: "alice".to_string(),
+                password: None,
+                auth_type: "Password".to_string(),
+                env_color: 0x10b981,
+                max_connections: 2,
+                proxy_jump: String::new(),
+                ssh_key_path: String::new(),
+                s3_region: "us-east-1".to_string(),
+                s3_bucket: String::new(),
+                s3_path_style: false,
+            },
+        ];
+
+        let serialized = serialize_sites(&sites);
+        let loaded = parse_sites_content(&serialized, false);
+        assert_eq!(loaded, sites);
+
+        // Legacy 10-column file defaults new fields safely
+        let legacy = "Legacy\t/\tSFTP\told.example.com\t22\troot\tPassword\t0x2563eb\t2\tOps\n";
+        let loaded_legacy = parse_sites_content(legacy, false);
+        assert_eq!(loaded_legacy.len(), 1);
+        assert_eq!(loaded_legacy[0].group, "Ops");
+        assert_eq!(loaded_legacy[0].proxy_jump, "");
+        assert_eq!(loaded_legacy[0].ssh_key_path, "");
+        assert_eq!(loaded_legacy[0].s3_region, "us-east-1");
+        assert_eq!(loaded_legacy[0].s3_bucket, "");
+        assert!(!loaded_legacy[0].s3_path_style);
+    }
+
+    #[test]
+    fn test_app_state_v050_serialization_roundtrip() {
+        let serialized = serialize_app_state(
+            true,
+            true,
+            false,
+            true,
+            crate::model::DateFormat::DateTime,
+            std::path::Path::new("/tmp"),
+            std::path::Path::new("/Users"),
+            4,
+            "rs,toml",
+            1440.0,
+            900.0,
+            200.0,
+            crate::theme::ThemeMode::Dark,
+            crate::i18n::Locale::Cs,
+            512,
+            false,
+            true,
+            "iTerm2",
+        );
+
+        let mut bandwidth_limit_kbps = 0u64;
+        let mut notifications_enabled = true;
+        let mut touch_id_lock_sites = false;
+        let mut preferred_terminal = String::new();
+        for line in serialized.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "bandwidth_limit_kbps" => bandwidth_limit_kbps = v.trim().parse().unwrap(),
+                    "notifications_enabled" => notifications_enabled = v.trim().parse().unwrap(),
+                    "touch_id_lock_sites" => touch_id_lock_sites = v.trim().parse().unwrap(),
+                    "preferred_terminal" => preferred_terminal = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(bandwidth_limit_kbps, 512);
+        assert!(!notifications_enabled);
+        assert!(touch_id_lock_sites);
+        assert_eq!(preferred_terminal, "iTerm2");
     }
 }

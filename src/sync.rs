@@ -610,4 +610,191 @@ mod tests {
         assert_eq!(items[0].rel_path, "obsolete.txt");
         assert_eq!(items[0].action, SyncAction::DeleteRemote);
     }
+
+    fn make_file(rel: &str, is_dir: bool, size: u64, mtime: i64) -> ScannedFile {
+        let filename = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        ScannedFile {
+            rel_path: rel.to_string(),
+            filename,
+            is_dir,
+            size,
+            mtime,
+        }
+    }
+
+    #[test]
+    fn test_compare_directories_criteria_and_time_tolerance() {
+        let mut local = HashMap::new();
+        let mut remote = HashMap::new();
+
+        // Within 2s tolerance, same size -> never syncs
+        local.insert("tol.txt".into(), make_file("tol.txt", false, 100, 1002));
+        remote.insert("tol.txt".into(), make_file("tol.txt", false, 100, 1000));
+
+        // 3s newer, same size -> TimeAndSize & TimeOnly upload, SizeOnly skips
+        local.insert("newer.txt".into(), make_file("newer.txt", false, 100, 1003));
+        remote.insert("newer.txt".into(), make_file("newer.txt", false, 100, 1000));
+
+        // Same time, different size -> TimeAndSize & SizeOnly upload, TimeOnly skips
+        local.insert("sized.txt".into(), make_file("sized.txt", false, 200, 1000));
+        remote.insert("sized.txt".into(), make_file("sized.txt", false, 100, 1000));
+
+        let both = compare_directories(
+            &local,
+            &remote,
+            SyncDirection::LocalToRemote,
+            SyncCriterion::TimeAndSize,
+            false,
+        );
+        let both_paths: Vec<&str> = both.iter().map(|i| i.rel_path.as_str()).collect();
+        assert_eq!(both_paths, vec!["newer.txt", "sized.txt"]);
+
+        let time_only = compare_directories(
+            &local,
+            &remote,
+            SyncDirection::LocalToRemote,
+            SyncCriterion::TimeOnly,
+            false,
+        );
+        let time_paths: Vec<&str> = time_only.iter().map(|i| i.rel_path.as_str()).collect();
+        assert_eq!(time_paths, vec!["newer.txt"]);
+
+        let size_only = compare_directories(
+            &local,
+            &remote,
+            SyncDirection::LocalToRemote,
+            SyncCriterion::SizeOnly,
+            false,
+        );
+        let size_paths: Vec<&str> = size_only.iter().map(|i| i.rel_path.as_str()).collect();
+        assert_eq!(size_paths, vec!["sized.txt"]);
+    }
+
+    #[test]
+    fn test_compare_directories_two_way() {
+        let mut local = HashMap::new();
+        let mut remote = HashMap::new();
+
+        local.insert("only_local.txt".into(), make_file("only_local.txt", false, 10, 100));
+        remote.insert("only_remote.txt".into(), make_file("only_remote.txt", false, 20, 100));
+
+        local.insert("local_newer.txt".into(), make_file("local_newer.txt", false, 10, 200));
+        remote.insert("local_newer.txt".into(), make_file("local_newer.txt", false, 10, 100));
+
+        local.insert("remote_newer.txt".into(), make_file("remote_newer.txt", false, 10, 100));
+        remote.insert("remote_newer.txt".into(), make_file("remote_newer.txt", false, 10, 200));
+
+        local.insert("diff_size.txt".into(), make_file("diff_size.txt", false, 50, 100));
+        remote.insert("diff_size.txt".into(), make_file("diff_size.txt", false, 60, 101));
+
+        local.insert("same.txt".into(), make_file("same.txt", false, 10, 100));
+        remote.insert("same.txt".into(), make_file("same.txt", false, 10, 101));
+
+        let items = compare_directories(
+            &local,
+            &remote,
+            SyncDirection::TwoWay,
+            SyncCriterion::TimeAndSize,
+            false,
+        );
+
+        let by_path: HashMap<&str, SyncAction> =
+            items.iter().map(|i| (i.rel_path.as_str(), i.action)).collect();
+        assert_eq!(by_path.len(), 5);
+        assert_eq!(by_path["only_local.txt"], SyncAction::Upload);
+        assert_eq!(by_path["only_remote.txt"], SyncAction::Download);
+        assert_eq!(by_path["local_newer.txt"], SyncAction::Upload);
+        assert_eq!(by_path["remote_newer.txt"], SyncAction::Download);
+        assert_eq!(by_path["diff_size.txt"], SyncAction::Upload);
+
+        // Sequential IDs starting at 1 and sorted paths
+        for (idx, item) in items.iter().enumerate() {
+            assert_eq!(item.id, idx + 1);
+            if idx > 0 {
+                assert!(items[idx - 1].rel_path < item.rel_path);
+            }
+        }
+    }
+
+    #[test]
+    fn test_compare_directories_remote_to_local_mirror_and_dirs() {
+        let mut local = HashMap::new();
+        let mut remote = HashMap::new();
+
+        local.insert("extra_local.txt".into(), make_file("extra_local.txt", false, 10, 100));
+        local.insert("shared_dir".into(), make_file("shared_dir", true, 0, 100));
+        remote.insert("shared_dir".into(), make_file("shared_dir", true, 0, 200));
+        remote.insert("new_dir".into(), make_file("new_dir", true, 0, 200));
+
+        let no_mirror = compare_directories(
+            &local,
+            &remote,
+            SyncDirection::RemoteToLocal,
+            SyncCriterion::TimeAndSize,
+            false,
+        );
+        assert_eq!(no_mirror.len(), 1);
+        assert_eq!(no_mirror[0].rel_path, "new_dir");
+        assert_eq!(no_mirror[0].action, SyncAction::Download);
+        assert!(no_mirror[0].is_dir);
+
+        let with_mirror = compare_directories(
+            &local,
+            &remote,
+            SyncDirection::RemoteToLocal,
+            SyncCriterion::TimeAndSize,
+            true,
+        );
+        assert_eq!(with_mirror.len(), 2);
+        assert_eq!(with_mirror[0].rel_path, "extra_local.txt");
+        assert_eq!(with_mirror[0].action, SyncAction::DeleteLocal);
+        assert_eq!(with_mirror[1].rel_path, "new_dir");
+        assert_eq!(with_mirror[1].action, SyncAction::Download);
+    }
+
+    #[test]
+    fn test_scan_local_dir_recursive_hidden_and_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "ruster_sync_scan_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("top.txt"), "hello").unwrap();
+        std::fs::write(root.join(".hidden"), "secret").unwrap();
+        std::fs::write(root.join(".DS_Store"), "junk").unwrap();
+        std::fs::write(root.join("sub/nested.txt"), "world!").unwrap();
+
+        // Non-recursive, no hidden
+        let flat = scan_local_dir(&root, false, false).unwrap();
+        assert!(flat.contains_key("top.txt"));
+        assert_eq!(flat["top.txt"].size, 5);
+        assert!(flat.contains_key("sub"));
+        assert!(flat["sub"].is_dir);
+        assert!(!flat.contains_key("sub/nested.txt"));
+        assert!(!flat.contains_key(".hidden"));
+        assert!(!flat.contains_key(".DS_Store"));
+
+        // Recursive with hidden (still skips .DS_Store)
+        let mut progress_calls = 0usize;
+        let rec = scan_local_dir_with_progress(&root, true, true, |_, _| {
+            progress_calls += 1;
+        })
+        .unwrap();
+        assert!(progress_calls >= 2);
+        assert!(rec.contains_key("top.txt"));
+        assert!(rec.contains_key(".hidden"));
+        assert!(!rec.contains_key(".DS_Store"));
+        assert!(rec.contains_key("sub/nested.txt"));
+        assert_eq!(rec["sub/nested.txt"].size, 6);
+        assert_eq!(rec["sub/nested.txt"].filename, "nested.txt");
+
+        // Nonexistent root returns Err
+        let missing = root.join("does_not_exist");
+        assert!(scan_local_dir(&missing, false, false).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

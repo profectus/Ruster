@@ -1,10 +1,365 @@
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use gpui::{div, prelude::*, px, rgb, Context, IntoElement, MouseButton};
 use crate::app::RusterView;
 use crate::icons::render_icon;
-use crate::model::{ActiveModal, ActivePane};
+use crate::macos_ext::TerminalApp;
+use crate::model::{
+    ActiveModal, ActivePane, CreateSymlinkState, FilePreviewState, ServerLogKind,
+};
 use crate::ui::helpers::FileTooltip;
 
+const MAX_PREVIEW_BYTES: usize = 512 * 1024;
+
+fn parse_preferred_terminal(raw: &str) -> Option<TerminalApp> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "terminal" | "terminal.app" => Some(TerminalApp::Terminal),
+        "iterm" | "iterm2" | "iterm.app" => Some(TerminalApp::ITerm2),
+        "ghostty" => Some(TerminalApp::Ghostty),
+        "warp" => Some(TerminalApp::Warp),
+        _ => None,
+    }
+}
+
+fn is_preview_image_file(name: &str) -> bool {
+    let ext = match name.rfind('.') {
+        Some(pos) if pos + 1 < name.len() => &name[pos + 1..],
+        _ => return false,
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "ico" | "heic"
+    )
+}
+
+fn is_likely_binary(bytes: &[u8]) -> bool {
+    let check_len = bytes.len().min(8192);
+    bytes[..check_len].iter().any(|&b| b == 0)
+}
+
 impl RusterView {
+    pub(crate) fn open_current_pane_in_terminal(&mut self, cx: &mut Context<Self>) {
+        let preferred = parse_preferred_terminal(&self.preferred_terminal);
+        let is_remote = self.active_pane == ActivePane::Remote && !self.sessions.is_empty();
+
+        if is_remote {
+            let Some(session) = self.sessions.get(self.active_session_idx) else {
+                return;
+            };
+            let host = session.host.clone();
+            let port = session.port;
+            let user = session.username.clone();
+            let remote_dir = session.current_path.clone();
+            let key_path = (!session.ssh_key_path.trim().is_empty())
+                .then(|| session.ssh_key_path.clone());
+            let proxy_jump = (!session.proxy_jump.trim().is_empty())
+                .then(|| session.proxy_jump.clone());
+
+            self.log_server(
+                ServerLogKind::Status,
+                format!("Opening SSH terminal for {}@{}:{}", user, host, remote_dir),
+            );
+            let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+            std::thread::spawn(move || {
+                let res = crate::macos_ext::open_remote_ssh_in_terminal(
+                    &host,
+                    port,
+                    &user,
+                    &remote_dir,
+                    key_path.as_deref(),
+                    proxy_jump.as_deref(),
+                    preferred,
+                );
+                let _ = tx.send(res);
+            });
+            cx.spawn(move |this: gpui::WeakEntity<RusterView>, cx: &mut gpui::AsyncApp| {
+                let mut cx = cx.clone();
+                async move {
+                    loop {
+                        match rx.try_recv() {
+                            Ok(Err(err)) => {
+                                let _ = this.update(&mut cx, |view, cx| {
+                                    view.log_server(ServerLogKind::Error, format!("Terminal error: {}", err));
+                                    view.remote_error_banner = Some(err);
+                                    cx.notify();
+                                });
+                                break;
+                            }
+                            Ok(Ok(())) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(80))
+                            .await;
+                    }
+                }
+            })
+            .detach();
+        } else {
+            let dir = match self.active_pane {
+                ActivePane::Local => self.local_dir.clone(),
+                ActivePane::Remote => self.right_dir.clone(),
+            };
+            std::thread::spawn(move || {
+                let _ = crate::macos_ext::open_local_in_terminal(&dir, preferred);
+            });
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn open_selected_quick_look(&mut self, _cx: &mut Context<Self>) {
+        let entry = match self.active_pane {
+            ActivePane::Local => self.local_entries.get(self.local_selected),
+            ActivePane::Remote if self.sessions.is_empty() => {
+                self.right_entries.get(self.right_selected)
+            }
+            ActivePane::Remote => None,
+        };
+        if let Some(entry) = entry {
+            if entry.name != ".." {
+                let p = Path::new(&entry.path).to_path_buf();
+                std::thread::spawn(move || {
+                    let _ = crate::macos_ext::open_quick_look(&p);
+                });
+            }
+        }
+    }
+
+    pub(crate) fn open_selected_file_preview(&mut self, cx: &mut Context<Self>) {
+        let (entry_opt, is_remote) = match self.active_pane {
+            ActivePane::Local => (self.local_entries.get(self.local_selected).cloned(), false),
+            ActivePane::Remote => {
+                if self.sessions.is_empty() {
+                    (self.right_entries.get(self.right_selected).cloned(), false)
+                } else if let Some(s) = self.sessions.get(self.active_session_idx) {
+                    (s.entries.get(s.selected_index).cloned(), true)
+                } else {
+                    (None, true)
+                }
+            }
+        };
+
+        let Some(entry) = entry_opt else {
+            return;
+        };
+        if entry.name == ".." || entry.is_dir {
+            return;
+        }
+
+        let is_image = is_preview_image_file(&entry.name);
+
+        if !is_remote {
+            let path_buf = PathBuf::from(&entry.path);
+            if is_image {
+                self.preview_state = Some(FilePreviewState {
+                    title: entry.name,
+                    path: entry.path,
+                    is_remote: false,
+                    is_image: true,
+                    image_path: Some(path_buf),
+                    text_content: String::new(),
+                    total_size: entry.size,
+                    truncated: false,
+                    loading: false,
+                    error: None,
+                });
+                self.active_modal = ActiveModal::FilePreview;
+                cx.notify();
+                return;
+            }
+
+            let state = match std::fs::File::open(&path_buf) {
+                Ok(file) => {
+                    let total_size = file.metadata().map(|m| m.len()).unwrap_or(entry.size);
+                    let mut buf = Vec::new();
+                    match file.take((MAX_PREVIEW_BYTES + 1) as u64).read_to_end(&mut buf) {
+                        Ok(_) => {
+                            let truncated = buf.len() > MAX_PREVIEW_BYTES;
+                            if truncated {
+                                buf.truncate(MAX_PREVIEW_BYTES);
+                            }
+                            if is_likely_binary(&buf) {
+                                FilePreviewState {
+                                    title: entry.name,
+                                    path: entry.path,
+                                    is_remote: false,
+                                    is_image: false,
+                                    image_path: None,
+                                    text_content: String::new(),
+                                    total_size,
+                                    truncated,
+                                    loading: false,
+                                    error: Some(self.i18n().preview_binary_hint().to_string()),
+                                }
+                            } else {
+                                FilePreviewState {
+                                    title: entry.name,
+                                    path: entry.path,
+                                    is_remote: false,
+                                    is_image: false,
+                                    image_path: None,
+                                    text_content: String::from_utf8_lossy(&buf).into_owned(),
+                                    total_size,
+                                    truncated,
+                                    loading: false,
+                                    error: None,
+                                }
+                            }
+                        }
+                        Err(e) => FilePreviewState {
+                            title: entry.name,
+                            path: entry.path,
+                            is_remote: false,
+                            is_image: false,
+                            image_path: None,
+                            text_content: String::new(),
+                            total_size,
+                            truncated: false,
+                            loading: false,
+                            error: Some(e.to_string()),
+                        },
+                    }
+                }
+                Err(e) => FilePreviewState {
+                    title: entry.name,
+                    path: entry.path,
+                    is_remote: false,
+                    is_image: false,
+                    image_path: None,
+                    text_content: String::new(),
+                    total_size: entry.size,
+                    truncated: false,
+                    loading: false,
+                    error: Some(e.to_string()),
+                },
+            };
+            self.preview_state = Some(state);
+            self.active_modal = ActiveModal::FilePreview;
+            cx.notify();
+            return;
+        }
+
+        // Remote preview: show loading state immediately
+        let target_path = entry.path.clone();
+        let binary_hint = self.i18n().preview_binary_hint().to_string();
+        self.preview_state = Some(FilePreviewState {
+            title: entry.name.clone(),
+            path: target_path.clone(),
+            is_remote: true,
+            is_image,
+            image_path: None,
+            text_content: String::new(),
+            total_size: entry.size,
+            truncated: false,
+            loading: true,
+            error: None,
+        });
+        self.active_modal = ActiveModal::FilePreview;
+        cx.notify();
+
+        let Some(session) = self.sessions.get(self.active_session_idx) else {
+            return;
+        };
+
+        let protocol = session.protocol;
+        let host = session.host.clone();
+        let port = session.port;
+        let user = session.username.clone();
+        let password = session.password.clone();
+        let key_path = session.ssh_key_path.clone();
+        let proxy_jump = session.proxy_jump.clone();
+        let s3_region = session.s3_region.clone();
+        let s3_bucket = session.s3_bucket.clone();
+        let s3_path_style = session.s3_path_style;
+        let remote_path_for_thread = target_path.clone();
+
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(Vec<u8>, bool), String>>();
+        std::thread::spawn(move || {
+            crate::network::set_session_ssh_opts(&host, port, &user, &proxy_jump, &key_path);
+            crate::network::set_session_cloud_opts(&host, &s3_region, &s3_bucket, s3_path_style);
+            let res = crate::network::fetch_remote_file_preview(
+                protocol,
+                &host,
+                port,
+                &user,
+                password.as_deref(),
+                &remote_path_for_thread,
+                MAX_PREVIEW_BYTES,
+            );
+            let _ = tx.send(res);
+        });
+
+        cx.spawn(move |this: gpui::WeakEntity<RusterView>, cx: &mut gpui::AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            let _ = this.update(&mut cx, |view, cx| {
+                                if let Some(ref mut ps) = view.preview_state {
+                                    if ps.path == target_path {
+                                        ps.loading = false;
+                                        match result {
+                                            Ok((bytes, truncated)) => {
+                                                ps.truncated = truncated;
+                                                if ps.is_image || is_likely_binary(&bytes) {
+                                                    ps.error = Some(binary_hint.clone());
+                                                } else {
+                                                    ps.text_content =
+                                                        String::from_utf8_lossy(&bytes).into_owned();
+                                                }
+                                            }
+                                            Err(err) => {
+                                                ps.error = Some(err);
+                                            }
+                                        }
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                            break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(60))
+                        .await;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_create_symlink_modal(&mut self, _cx: &mut Context<Self>) {
+        let (is_remote, entry_opt) = match self.active_pane {
+            ActivePane::Local => (false, self.local_entries.get(self.local_selected).cloned()),
+            ActivePane::Remote => {
+                if self.sessions.is_empty() {
+                    (false, self.right_entries.get(self.right_selected).cloned())
+                } else if let Some(s) = self.sessions.get(self.active_session_idx) {
+                    (true, s.entries.get(s.selected_index).cloned())
+                } else {
+                    (true, None)
+                }
+            }
+        };
+
+        let (target_input, link_name_input) = match entry_opt {
+            Some(e) if e.name != ".." => (e.path, format!("{}_link", e.name)),
+            _ => (String::new(), String::new()),
+        };
+
+        self.symlink_state = Some(CreateSymlinkState {
+            target_input,
+            link_name_input,
+            active_field: 0,
+            is_remote,
+            error: None,
+        });
+        self.active_modal = ActiveModal::CreateSymlink;
+    }
+
     pub fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.i18n();
         let theme = self.theme();
@@ -197,12 +552,87 @@ impl RusterView {
                         },
                     )),
             )
-            // Right: Layout & quick filter icon buttons
+            // Right: Quick actions (Terminal, Quick Look, Symlink) + Layout & quick filter icon buttons
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
+                    .child(
+                        div()
+                            .id("act-open-terminal")
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .bg(theme.button_bg())
+                            .border_1()
+                            .border_color(theme.border())
+                            .hover(|s| s.bg(theme.button_hover_bg()))
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(".AppleSystemUIFontMonospaced")
+                            .text_color(theme.text_primary())
+                            .tooltip({
+                                let tooltip_text = t.open_in_terminal().to_string();
+                                let is_dark = theme.is_dark();
+                                move |_, cx| {
+                                    cx.new(|_| FileTooltip::simple(tooltip_text.clone(), is_dark))
+                                        .into()
+                                }
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_current_pane_in_terminal(cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(">_"),
+                    )
+                    .child(
+                        self.render_icon_btn(
+                            "act-quick-look",
+                            "icons/eye.svg",
+                            self.active_modal == ActiveModal::FilePreview,
+                            cx,
+                            |this, cx| {
+                                this.open_selected_file_preview(cx);
+                            },
+                        )
+                        .tooltip({
+                            let tooltip_text = t.quick_look().to_string();
+                            let is_dark = theme.is_dark();
+                            move |_, cx| {
+                                cx.new(|_| FileTooltip::simple(tooltip_text.clone(), is_dark))
+                                    .into()
+                            }
+                        }),
+                    )
+                    .child(
+                        self.render_icon_btn(
+                            "act-create-symlink",
+                            "icons/link.svg",
+                            self.active_modal == ActiveModal::CreateSymlink,
+                            cx,
+                            |this, cx| {
+                                this.open_create_symlink_modal(cx);
+                                cx.notify();
+                            },
+                        )
+                        .tooltip({
+                            let tooltip_text = t.create_symlink().to_string();
+                            let is_dark = theme.is_dark();
+                            move |_, cx| {
+                                cx.new(|_| FileTooltip::simple(tooltip_text.clone(), is_dark))
+                                    .into()
+                            }
+                        }),
+                    )
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(theme.border()))
                     .child(self.render_icon_btn(
                         "act-quick-filter",
                         "icons/search.svg",

@@ -18,6 +18,8 @@ pub enum Protocol {
     FtpsExplicit,
     FtpsImplicit,
     Ftp,
+    S3,
+    WebDav,
 }
 
 impl Protocol {
@@ -28,6 +30,8 @@ impl Protocol {
             Protocol::FtpsExplicit => "FTPS (Explicit)",
             Protocol::FtpsImplicit => "FTPS (Implicit)",
             Protocol::Ftp => "FTP",
+            Protocol::S3 => "S3 / R2 / MinIO",
+            Protocol::WebDav => "WebDAV",
         }
     }
 
@@ -38,6 +42,8 @@ impl Protocol {
             Protocol::FtpsExplicit => "FTPS",
             Protocol::FtpsImplicit => "FTPS",
             Protocol::Ftp => "FTP",
+            Protocol::S3 => "S3",
+            Protocol::WebDav => "DAV",
         }
     }
 
@@ -46,6 +52,7 @@ impl Protocol {
             Protocol::Sftp | Protocol::Scp => 22,
             Protocol::FtpsExplicit | Protocol::Ftp => 21,
             Protocol::FtpsImplicit => 990,
+            Protocol::S3 | Protocol::WebDav => 443,
         }
     }
 }
@@ -86,6 +93,7 @@ pub struct FileEntry {
     pub path: String,
     pub is_dir: bool,
     pub is_symlink: bool,
+    pub symlink_target: Option<String>,
     pub size: u64,
     pub modified: String,
     pub modified_ts: i64,
@@ -216,6 +224,7 @@ pub fn read_local_directory(dir: &Path, show_hidden: bool) -> Vec<FileEntry> {
                 path: parent_target,
                 is_dir: true,
                 is_symlink: false,
+                symlink_target: None,
                 size: 0,
                 modified: "".to_string(),
                 modified_ts: i64::MAX,
@@ -324,11 +333,20 @@ pub fn read_local_directory(dir: &Path, show_hidden: bool) -> Vec<FileEntry> {
                     )
                 };
 
+            let symlink_target = if is_symlink {
+                fs::read_link(&path_buf)
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string())
+            } else {
+                None
+            };
+
             entries.push(FileEntry {
                 name,
                 path: path_buf.to_string_lossy().to_string(),
                 is_dir,
                 is_symlink,
+                symlink_target,
                 size,
                 modified,
                 modified_ts,
@@ -509,6 +527,14 @@ pub fn move_local_item(source: &Path, target_dir: &Path) -> std::io::Result<()> 
 }
 
 #[derive(Clone, Debug)]
+pub struct PaneTab {
+    pub id: usize,
+    pub title: String,
+    pub local_dir: PathBuf,
+    pub remote_session_id: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
 pub struct RemoteSession {
     pub id: usize,
     pub title: String,
@@ -522,6 +548,11 @@ pub struct RemoteSession {
     pub entries: Vec<FileEntry>,
     pub selected_index: usize,
     pub max_connections: usize,
+    pub proxy_jump: String,
+    pub ssh_key_path: String,
+    pub s3_region: String,
+    pub s3_bucket: String,
+    pub s3_path_style: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -544,6 +575,11 @@ pub struct SavedSiteProfile {
     pub auth_type: String,
     pub env_color: u32,
     pub max_connections: usize,
+    pub proxy_jump: String,
+    pub ssh_key_path: String,
+    pub s3_region: String,
+    pub s3_bucket: String,
+    pub s3_path_style: bool,
 }
 
 impl SavedSiteProfile {
@@ -653,6 +689,7 @@ pub enum BottomPanelTab {
     Transfers,
     Console,
     Split,
+    LiveTail,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -781,6 +818,64 @@ pub enum ActiveModal {
     DiskUsage,
     ImportConfig,
     ExportConfig,
+    FilePreview,
+    CreateSymlink,
+    HostKeyVerify,
+    EncryptedBackup,
+}
+
+#[derive(Clone, Debug)]
+pub struct FilePreviewState {
+    pub title: String,
+    pub path: String,
+    pub is_remote: bool,
+    pub is_image: bool,
+    pub image_path: Option<PathBuf>,
+    pub text_content: String,
+    pub total_size: u64,
+    pub truncated: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CreateSymlinkState {
+    pub target_input: String,
+    pub link_name_input: String,
+    pub active_field: u8,
+    pub is_remote: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HostKeyVerifyState {
+    pub host: String,
+    pub port: u16,
+    pub key_type: String,
+    pub fingerprint: String,
+    pub old_fingerprint: Option<String>,
+    pub raw_key: String,
+    pub is_changed: bool,
+    pub site_index: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LiveTailState {
+    pub active: bool,
+    pub file_path: String,
+    pub lines: Vec<String>,
+    pub paused: bool,
+    pub error: Option<String>,
+    pub stop_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EncryptedBackupState {
+    pub is_import: bool,
+    pub password: String,
+    pub include_passwords: bool,
+    pub status_msg: Option<String>,
+    pub is_error: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -864,6 +959,7 @@ pub struct SyncState {
     pub criterion: SyncCriterion,
     pub recursive: bool,
     pub mirror_delete: bool,
+    pub follow_symlinks: bool,
     pub is_comparing: bool,
     pub has_compared: bool,
     pub progress_msg: Option<String>,
@@ -878,6 +974,7 @@ impl Default for SyncState {
             criterion: SyncCriterion::TimeAndSize,
             recursive: true,
             mirror_delete: false,
+            follow_symlinks: false,
             is_comparing: false,
             has_compared: false,
             progress_msg: None,
@@ -930,6 +1027,10 @@ pub enum SiteEditField {
     Password,
     RemotePath,
     MaxConnections,
+    ProxyJump,
+    SshKeyPath,
+    S3Region,
+    S3Bucket,
 }
 
 pub fn default_saved_sites() -> Vec<SavedSiteProfile> {
@@ -945,6 +1046,11 @@ pub fn default_saved_sites() -> Vec<SavedSiteProfile> {
         auth_type: String::new(),
         env_color: 0x2563eb,
         max_connections: 2,
+        proxy_jump: String::new(),
+        ssh_key_path: String::new(),
+        s3_region: "us-east-1".to_string(),
+        s3_bucket: String::new(),
+        s3_path_style: false,
     }]
 }
 
@@ -1120,6 +1226,7 @@ mod tests {
             path: format!("/test/{}", name),
             is_dir,
             is_symlink: false,
+            symlink_target: None,
             size: 1024,
             modified: "2026-01-01".to_string(),
             modified_ts: 0,
@@ -1209,6 +1316,7 @@ mod tests {
             path: "/test/test.txt".to_string(),
             is_dir: false,
             is_symlink: false,
+            symlink_target: None,
             size: 100,
             modified: "2026-10-28 20:15:30".to_string(),
             modified_ts: 12345,
@@ -1230,6 +1338,7 @@ mod tests {
             path: "/".to_string(),
             is_dir: true,
             is_symlink: false,
+            symlink_target: None,
             size: 0,
             modified: "".to_string(),
             modified_ts: 0,

@@ -1026,6 +1026,338 @@ impl RusterView {
                                             ),
                                     ),
                             )
+                            // Section: Transfers, Security & Integrations (v0.5.0)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_xs()
+                                            .text_color(theme.text_secondary())
+                                            .child("TRANSFERS, SECURITY & INTEGRATIONS"),
+                                    )
+                                    // Bandwidth limit pills
+                                    .child(
+                                        div()
+                                            .p_2p5()
+                                            .bg(theme.modal_card_bg())
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(theme.text_primary())
+                                                    .child(t.bandwidth_limit()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap_1p5()
+                                                    .children([
+                                                        (0u64, t.unlimited()),
+                                                        (256u64, "256 KB/s"),
+                                                        (1024u64, "1 MB/s"),
+                                                        (5120u64, "5 MB/s"),
+                                                        (10240u64, "10 MB/s"),
+                                                    ].into_iter().enumerate().map(|(idx, (kbps, label))| {
+                                                        let active = self.bandwidth_limit_kbps == kbps;
+                                                        div()
+                                                            .id(("settings-bw-pill", idx))
+                                                            .cursor_pointer()
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(px(5.0))
+                                                            .border_1()
+                                                            .border_color(if active { rgb(0x2563eb) } else { theme.border() })
+                                                            .bg(if active { rgb(0x2563eb) } else { theme.modal_bg() })
+                                                            .text_xs()
+                                                            .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
+                                                            .text_color(if active { rgb(0xffffff) } else { theme.text_primary() })
+                                                            .hover(|s| if !active { s.bg(theme.button_hover_bg()) } else { s })
+                                                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                                                this.bandwidth_limit_kbps = kbps;
+                                                                crate::network::set_bandwidth_limit_kbps(kbps);
+                                                                this.persist_app_state();
+                                                                cx.notify();
+                                                            }))
+                                                            .child(label)
+                                                    })),
+                                            ),
+                                    )
+                                    // macOS Notifications toggle
+                                    .child(
+                                        div()
+                                            .id("btn-toggle-notifications-settings")
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .p_2p5()
+                                            .bg(theme.modal_card_bg())
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                                this.notifications_enabled = !this.notifications_enabled;
+                                                this.persist_app_state();
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(theme.text_primary())
+                                                            .child(t.notifications_label()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.text_secondary())
+                                                            .child("Show macOS Notification Center alerts when transfers finish"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .w(px(38.0))
+                                                    .h(px(20.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(if self.notifications_enabled { rgb(0x2563eb) } else if is_dark { rgb(0x3f3f46) } else { rgb(0xcbd5e1) })
+                                                    .p(px(2.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .when(self.notifications_enabled, |el| el.justify_end())
+                                                    .when(!self.notifications_enabled, |el| el.justify_start())
+                                                    .child(
+                                                        div()
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded(px(8.0))
+                                                            .bg(rgb(0xffffff)),
+                                                    ),
+                                            ),
+                                    )
+                                    // Touch ID lock for Site Manager toggle
+                                    .child(
+                                        div()
+                                            .id("btn-toggle-touch-id-settings")
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .p_2p5()
+                                            .bg(theme.modal_card_bg())
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                                this.touch_id_lock_sites = !this.touch_id_lock_sites;
+                                                if !this.touch_id_lock_sites {
+                                                    this.sites_unlocked = true;
+                                                }
+                                                this.persist_app_state();
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(theme.text_primary())
+                                                            .child(t.touch_id_lock_label()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.text_secondary())
+                                                            .child("Require Touch ID authentication before viewing Site Manager"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .w(px(38.0))
+                                                    .h(px(20.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(if self.touch_id_lock_sites { rgb(0x2563eb) } else if is_dark { rgb(0x3f3f46) } else { rgb(0xcbd5e1) })
+                                                    .p(px(2.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .when(self.touch_id_lock_sites, |el| el.justify_end())
+                                                    .when(!self.touch_id_lock_sites, |el| el.justify_start())
+                                                    .child(
+                                                        div()
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded(px(8.0))
+                                                            .bg(rgb(0xffffff)),
+                                                    ),
+                                            ),
+                                    )
+                                    // Preferred Terminal selector
+                                    .child(
+                                        div()
+                                            .p_2p5()
+                                            .bg(theme.modal_card_bg())
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(theme.text_primary())
+                                                    .child("Preferred Terminal"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap_1p5()
+                                                    .children([
+                                                        ("", "Auto"),
+                                                        ("Terminal", "Terminal"),
+                                                        ("iTerm2", "iTerm2"),
+                                                        ("Ghostty", "Ghostty"),
+                                                        ("Warp", "Warp"),
+                                                    ].into_iter().enumerate().map(|(idx, (val, label))| {
+                                                        let active = if val.is_empty() {
+                                                            self.preferred_terminal.trim().is_empty()
+                                                        } else {
+                                                            self.preferred_terminal.eq_ignore_ascii_case(val)
+                                                        };
+                                                        let val_owned = val.to_string();
+                                                        div()
+                                                            .id(("settings-term-pill", idx))
+                                                            .cursor_pointer()
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(px(5.0))
+                                                            .border_1()
+                                                            .border_color(if active { rgb(0x2563eb) } else { theme.border() })
+                                                            .bg(if active { rgb(0x2563eb) } else { theme.modal_bg() })
+                                                            .text_xs()
+                                                            .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
+                                                            .text_color(if active { rgb(0xffffff) } else { theme.text_primary() })
+                                                            .hover(|s| if !active { s.bg(theme.button_hover_bg()) } else { s })
+                                                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                                                this.preferred_terminal = val_owned.clone();
+                                                                this.persist_app_state();
+                                                                cx.notify();
+                                                            }))
+                                                            .child(label)
+                                                    })),
+                                            ),
+                                    )
+                                    // Encrypted Backup actions
+                                    .child(
+                                        div()
+                                            .p_2p5()
+                                            .bg(theme.modal_card_bg())
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(theme.border())
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(theme.text_primary())
+                                                            .child(t.encrypted_backup()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.text_secondary())
+                                                            .child("AES-256 encrypted export & restore of sites and settings"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id("btn-settings-export-backup")
+                                                            .cursor_pointer()
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(px(5.0))
+                                                            .bg(theme.button_bg())
+                                                            .border_1()
+                                                            .border_color(theme.border())
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(theme.text_primary())
+                                                            .hover(|s| s.bg(theme.button_hover_bg()))
+                                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                                                this.open_encrypted_backup_modal(false);
+                                                                cx.notify();
+                                                            }))
+                                                            .child(t.export_backup()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("btn-settings-import-backup")
+                                                            .cursor_pointer()
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded(px(5.0))
+                                                            .bg(theme.button_bg())
+                                                            .border_1()
+                                                            .border_color(theme.border())
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(theme.text_primary())
+                                                            .hover(|s| s.bg(theme.button_hover_bg()))
+                                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                                                this.open_encrypted_backup_modal(true);
+                                                                cx.notify();
+                                                            }))
+                                                            .child(t.import_backup()),
+                                                    ),
+                                            ),
+                                    ),
+                            )
                             // Section: Updates & About
                             .child(
                                 div()

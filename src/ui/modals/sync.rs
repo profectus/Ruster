@@ -268,6 +268,17 @@ impl RusterView {
                                                     this.sync_state.mirror_delete = !this.sync_state.mirror_delete;
                                                     this.run_sync_comparison(cx);
                                                 },
+                                            ))
+                                            // Checkbox: follow symlinks
+                                            .child(self.render_sync_checkbox(
+                                                "sync-chk-follow-symlinks",
+                                                t.follow_symlinks(),
+                                                state.follow_symlinks,
+                                                cx,
+                                                |this, cx| {
+                                                    this.sync_state.follow_symlinks = !this.sync_state.follow_symlinks;
+                                                    cx.notify();
+                                                },
                                             )),
                                     )
                                     .child(

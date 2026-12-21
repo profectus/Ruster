@@ -4397,6 +4397,659 @@ impl I18n {
             },
         }
     }
+
+    // --- v0.5.0: Tabs ---
+    pub fn new_tab(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "New Tab",
+            Locale::Cs => "Nová karta",
+            Locale::De => "Neuer Tab",
+            Locale::Es => "Nueva pestaña",
+            Locale::Fr => "Nouvel onglet",
+            Locale::It => "Nuova scheda",
+            Locale::Pl => "Nowa karta",
+            Locale::Pt => "Nova aba",
+            Locale::Zh => "新建标签页",
+            Locale::Ja => "新規タブ",
+        }
+    }
+
+    pub fn close_tab(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Close Tab",
+            Locale::Cs => "Zavřít kartu",
+            Locale::De => "Tab schließen",
+            Locale::Es => "Cerrar pestaña",
+            Locale::Fr => "Fermer l'onglet",
+            Locale::It => "Chiudi scheda",
+            Locale::Pl => "Zamknij kartę",
+            Locale::Pt => "Fechar aba",
+            Locale::Zh => "关闭标签页",
+            Locale::Ja => "タブを閉じる",
+        }
+    }
+
+    // --- v0.5.0: File Preview / Quick Look ---
+    pub fn preview_title(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Preview",
+            Locale::Cs => "Náhled",
+            Locale::De => "Vorschau",
+            Locale::Es => "Vista previa",
+            Locale::Fr => "Aperçu",
+            Locale::It => "Anteprima",
+            Locale::Pl => "Podgląd",
+            Locale::Pt => "Pré-visualização",
+            Locale::Zh => "预览",
+            Locale::Ja => "プレビュー",
+        }
+    }
+
+    pub fn quick_look(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Quick Look",
+            Locale::Cs => "Rychlý náhled",
+            Locale::De => "Übersicht",
+            Locale::Es => "Vista rápida",
+            Locale::Fr => "Coup d'œil",
+            Locale::It => "Visualizzazione rapida",
+            Locale::Pl => "Szybki podgląd",
+            Locale::Pt => "Visualização rápida",
+            Locale::Zh => "快速查看",
+            Locale::Ja => "クイックルック",
+        }
+    }
+
+    pub fn preview_truncated(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "File truncated — showing first portion only",
+            Locale::Cs => "Soubor byl zkrácen — zobrazuje se pouze první část",
+            Locale::De => "Datei gekürzt — nur der erste Teil wird angezeigt",
+            Locale::Es => "Archivo truncado — mostrando solo la primera parte",
+            Locale::Fr => "Fichier tronqué — seule la première partie est affichée",
+            Locale::It => "File troncato — viene mostrata solo la prima parte",
+            Locale::Pl => "Plik został skrócony — wyświetlana jest tylko pierwsza część",
+            Locale::Pt => "Arquivo truncado — exibindo apenas a primeira parte",
+            Locale::Zh => "文件已截断 — 仅显示前一部分内容",
+            Locale::Ja => "ファイルは省略されました — 先頭部分のみ表示しています",
+        }
+    }
+
+    pub fn preview_loading(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Loading preview...",
+            Locale::Cs => "Načítání náhledu...",
+            Locale::De => "Vorschau wird geladen...",
+            Locale::Es => "Cargando vista previa...",
+            Locale::Fr => "Chargement de l'aperçu...",
+            Locale::It => "Caricamento anteprima...",
+            Locale::Pl => "Ładowanie podglądu...",
+            Locale::Pt => "Carregando pré-visualização...",
+            Locale::Zh => "正在加载预览...",
+            Locale::Ja => "プレビューを読み込み中...",
+        }
+    }
+
+    pub fn preview_binary_hint(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Binary file cannot be previewed as text. Download it to inspect.",
+            Locale::Cs => "Binární soubor nelze zobrazit jako text. Stáhněte jej pro prohlédnutí.",
+            Locale::De => "Binärdatei kann nicht als Text angezeigt werden. Zum Ansehen herunterladen.",
+            Locale::Es => "El archivo binario no se puede previsualizar como texto. Descárguelo para inspeccionarlo.",
+            Locale::Fr => "Le fichier binaire ne peut pas être prévisualisé en texte. Téléchargez-le pour l'examiner.",
+            Locale::It => "Il file binario non può essere visualizzato come testo. Scaricalo per ispezionarlo.",
+            Locale::Pl => "Pliku binarnego nie można wyświetlić jako tekstu. Pobierz go, aby sprawdzić.",
+            Locale::Pt => "O arquivo binário não pode ser visualizado como texto. Baixe-o para inspecionar.",
+            Locale::Zh => "二进制文件无法作为文本预览，请下载后查看。",
+            Locale::Ja => "バイナリファイルはテキストとしてプレビューできません。ダウンロードして確認してください。",
+        }
+    }
+
+    // --- v0.5.0: Terminal & Live Tail ---
+    pub fn open_in_terminal(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Open in Terminal",
+            Locale::Cs => "Otevřít v terminálu",
+            Locale::De => "Im Terminal öffnen",
+            Locale::Es => "Abrir en Terminal",
+            Locale::Fr => "Ouvrir dans le Terminal",
+            Locale::It => "Apri nel Terminale",
+            Locale::Pl => "Otwórz w Terminalu",
+            Locale::Pt => "Abrir no Terminal",
+            Locale::Zh => "在终端中打开",
+            Locale::Ja => "ターミナルで開く",
+        }
+    }
+
+    pub fn live_tail(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Live Tail",
+            Locale::Cs => "Živý výpis (Live Tail)",
+            Locale::De => "Live-Verfolgung (Tail)",
+            Locale::Es => "Seguimiento en vivo (Tail)",
+            Locale::Fr => "Suivi en direct (Tail)",
+            Locale::It => "Monitoraggio in tempo reale (Tail)",
+            Locale::Pl => "Śledzenie na żywo (Tail)",
+            Locale::Pt => "Monitoramento ao vivo (Tail)",
+            Locale::Zh => "实时追踪 (Live Tail)",
+            Locale::Ja => "ライブテール (Tail)",
+        }
+    }
+
+    pub fn tail_pause(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Pause",
+            Locale::Cs => "Pozastavit",
+            Locale::De => "Pause",
+            Locale::Es => "Pausar",
+            Locale::Fr => "Pause",
+            Locale::It => "Pausa",
+            Locale::Pl => "Wstrzymaj",
+            Locale::Pt => "Pausar",
+            Locale::Zh => "暂停",
+            Locale::Ja => "一時停止",
+        }
+    }
+
+    pub fn tail_resume(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Resume",
+            Locale::Cs => "Pokračovat",
+            Locale::De => "Fortsetzen",
+            Locale::Es => "Reanudar",
+            Locale::Fr => "Reprendre",
+            Locale::It => "Riprendi",
+            Locale::Pl => "Wznów",
+            Locale::Pt => "Retomar",
+            Locale::Zh => "继续",
+            Locale::Ja => "再開",
+        }
+    }
+
+    pub fn tail_stop(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Stop",
+            Locale::Cs => "Zastavit",
+            Locale::De => "Stopp",
+            Locale::Es => "Detener",
+            Locale::Fr => "Arrêter",
+            Locale::It => "Interrompi",
+            Locale::Pl => "Zatrzymaj",
+            Locale::Pt => "Parar",
+            Locale::Zh => "停止",
+            Locale::Ja => "停止",
+        }
+    }
+
+    pub fn tail_empty(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Waiting for new output...",
+            Locale::Cs => "Čekání na nový výstup...",
+            Locale::De => "Warte auf neue Ausgabe...",
+            Locale::Es => "Esperando nueva salida...",
+            Locale::Fr => "En attente de nouvelles lignes...",
+            Locale::It => "In attesa di nuovo output...",
+            Locale::Pl => "Oczekiwanie na nowe dane...",
+            Locale::Pt => "Aguardando nova saída...",
+            Locale::Zh => "正在等待新输出...",
+            Locale::Ja => "新しい出力を待機中...",
+        }
+    }
+
+    pub fn tail_follow_file(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Follow File",
+            Locale::Cs => "Sledovat soubor",
+            Locale::De => "Datei verfolgen",
+            Locale::Es => "Seguir archivo",
+            Locale::Fr => "Suivre le fichier",
+            Locale::It => "Segui file",
+            Locale::Pl => "Śledź plik",
+            Locale::Pt => "Acompanhar arquivo",
+            Locale::Zh => "追踪文件",
+            Locale::Ja => "ファイルを追跡",
+        }
+    }
+
+    // --- v0.5.0: Symlinks ---
+    pub fn create_symlink(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Create Symlink",
+            Locale::Cs => "Vytvořit symbolický odkaz",
+            Locale::De => "Symlink erstellen",
+            Locale::Es => "Crear enlace simbólico",
+            Locale::Fr => "Créer un lien symbolique",
+            Locale::It => "Crea collegamento simbolico",
+            Locale::Pl => "Utwórz dowiązanie symboliczne",
+            Locale::Pt => "Criar link simbólico",
+            Locale::Zh => "创建符号链接",
+            Locale::Ja => "シンボリックリンクを作成",
+        }
+    }
+
+    pub fn symlink_target(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Target Path",
+            Locale::Cs => "Cílová cesta",
+            Locale::De => "Zielpfad",
+            Locale::Es => "Ruta de destino",
+            Locale::Fr => "Chemin cible",
+            Locale::It => "Percorso di destinazione",
+            Locale::Pl => "Ścieżka docelowa",
+            Locale::Pt => "Caminho de destino",
+            Locale::Zh => "目标路径",
+            Locale::Ja => "リンク先パス",
+        }
+    }
+
+    pub fn symlink_name(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Link Name",
+            Locale::Cs => "Název odkazu",
+            Locale::De => "Link-Name",
+            Locale::Es => "Nombre del enlace",
+            Locale::Fr => "Nom du lien",
+            Locale::It => "Nome del collegamento",
+            Locale::Pl => "Nazwa dowiązania",
+            Locale::Pt => "Nome do link",
+            Locale::Zh => "链接名称",
+            Locale::Ja => "リンク名",
+        }
+    }
+
+    pub fn follow_symlinks(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Follow Symlinks",
+            Locale::Cs => "Následovat symbolické odkazy",
+            Locale::De => "Symlinks folgen",
+            Locale::Es => "Seguir enlaces simbólicos",
+            Locale::Fr => "Suivre les liens symboliques",
+            Locale::It => "Segui collegamenti simbolici",
+            Locale::Pl => "Podążaj za dowiązaniami symbolicznymi",
+            Locale::Pt => "Seguir links simbólicos",
+            Locale::Zh => "跟随符号链接",
+            Locale::Ja => "シンボリックリンクをたどる",
+        }
+    }
+
+    // --- v0.5.0: SSH / Security ---
+    pub fn proxy_jump(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "ProxyJump (Bastion Host)",
+            Locale::Cs => "ProxyJump (skokový server)",
+            Locale::De => "ProxyJump (Bastion-Host)",
+            Locale::Es => "ProxyJump (host bastión)",
+            Locale::Fr => "ProxyJump (hôte bastion)",
+            Locale::It => "ProxyJump (host bastion)",
+            Locale::Pl => "ProxyJump (host pośredni)",
+            Locale::Pt => "ProxyJump (host bastião)",
+            Locale::Zh => "ProxyJump（跳板机）",
+            Locale::Ja => "ProxyJump（踏み台サーバー）",
+        }
+    }
+
+    pub fn ssh_key_file(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "SSH Key File",
+            Locale::Cs => "Soubor SSH klíče",
+            Locale::De => "SSH-Schlüsseldatei",
+            Locale::Es => "Archivo de clave SSH",
+            Locale::Fr => "Fichier de clé SSH",
+            Locale::It => "File chiave SSH",
+            Locale::Pl => "Plik klucza SSH",
+            Locale::Pt => "Arquivo de chave SSH",
+            Locale::Zh => "SSH 密钥文件",
+            Locale::Ja => "SSH 鍵ファイル",
+        }
+    }
+
+    pub fn browse_key(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Browse Key...",
+            Locale::Cs => "Vybrat klíč...",
+            Locale::De => "Schlüssel wählen...",
+            Locale::Es => "Examinar clave...",
+            Locale::Fr => "Parcourir la clé...",
+            Locale::It => "Sfoglia chiave...",
+            Locale::Pl => "Wybierz klucz...",
+            Locale::Pt => "Procurar chave...",
+            Locale::Zh => "浏览密钥...",
+            Locale::Ja => "鍵を参照...",
+        }
+    }
+
+    pub fn ssh_agent_keys(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "SSH Agent Keys",
+            Locale::Cs => "Klíče v SSH agentovi",
+            Locale::De => "SSH-Agent-Schlüssel",
+            Locale::Es => "Claves del agente SSH",
+            Locale::Fr => "Clés de l'agent SSH",
+            Locale::It => "Chiavi dell'agente SSH",
+            Locale::Pl => "Klucze agenta SSH",
+            Locale::Pt => "Chaves do agente SSH",
+            Locale::Zh => "SSH 代理密钥",
+            Locale::Ja => "SSH エージェントの鍵",
+        }
+    }
+
+    pub fn key_perm_warning(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Private key permissions are too open (should be 600).",
+            Locale::Cs => "Oprávnění soukromého klíče jsou příliš volná (měla by být 600).",
+            Locale::De => "Die Berechtigungen des privaten Schlüssels sind zu offen (sollten 600 sein).",
+            Locale::Es => "Los permisos de la clave privada son demasiado abiertos (deberían ser 600).",
+            Locale::Fr => "Les permissions de la clé privée sont trop permissives (devraient être 600).",
+            Locale::It => "I permessi della chiave privata sono troppo aperti (dovrebbero essere 600).",
+            Locale::Pl => "Uprawnienia klucza prywatnego są zbyt otwarte (powinny być 600).",
+            Locale::Pt => "As permissões da chave privada estão muito abertas (devem ser 600).",
+            Locale::Zh => "私钥文件权限过于宽松（建议设置为 600）。",
+            Locale::Ja => "秘密鍵のパーミッションが緩すぎます（600 に設定する必要があります）。",
+        }
+    }
+
+    pub fn fix_permissions(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Fix Permissions",
+            Locale::Cs => "Opravit oprávnění",
+            Locale::De => "Berechtigungen korrigieren",
+            Locale::Es => "Corregir permisos",
+            Locale::Fr => "Corriger les permissions",
+            Locale::It => "Correggi permessi",
+            Locale::Pl => "Napraw uprawnienia",
+            Locale::Pt => "Corrigir permissões",
+            Locale::Zh => "修复权限",
+            Locale::Ja => "パーミッションを修復",
+        }
+    }
+
+    pub fn host_key_title(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Host Key Verification",
+            Locale::Cs => "Ověření klíče hostitele",
+            Locale::De => "Host-Schlüssel-Überprüfung",
+            Locale::Es => "Verificación de clave del host",
+            Locale::Fr => "Vérification de la clé d'hôte",
+            Locale::It => "Verifica chiave dell'host",
+            Locale::Pl => "Weryfikacja klucza hosta",
+            Locale::Pt => "Verificação de chave do host",
+            Locale::Zh => "主机密钥验证",
+            Locale::Ja => "ホスト鍵の確認",
+        }
+    }
+
+    pub fn host_key_unknown_desc(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "The authenticity of this host cannot be established. Trust its fingerprint to continue?",
+            Locale::Cs => "Pravost tohoto hostitele nelze ověřit. Důvěřovat jeho otisku a pokračovat?",
+            Locale::De => "Die Authentizität dieses Hosts kann nicht bestätigt werden. Fingerabdruck vertrauen und fortfahren?",
+            Locale::Es => "No se puede confirmar la autenticidad de este host. ¿Confiar en su huella para continuar?",
+            Locale::Fr => "L'authenticité de cet hôte ne peut pas être établie. Faire confiance à son empreinte pour continuer ?",
+            Locale::It => "L'autenticità di questo host non può essere verificata. Fidarsi della sua impronta per continuare?",
+            Locale::Pl => "Nie można potwierdzić autentyczności tego hosta. Czy zaufać jego odciskowi i kontynuować?",
+            Locale::Pt => "A autenticidade deste host não pode ser confirmada. Confiar na impressão digital para continuar?",
+            Locale::Zh => "无法确认此主机的真实性。是否信任其指纹并继续连接？",
+            Locale::Ja => "このホストの真正性を確認できません。フィンガープリントを信頼して接続を続けますか？",
+        }
+    }
+
+    pub fn host_key_changed_warning(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "WARNING: Remote host identification has changed! This could indicate a man-in-the-middle attack.",
+            Locale::Cs => "VAROVÁNÍ: Identifikace vzdáleného hostitele se změnila! Může se jednat o útok typu man-in-the-middle.",
+            Locale::De => "WARNUNG: Die Identifikation des Remote-Hosts hat sich geändert! Dies könnte auf einen Man-in-the-Middle-Angriff hinweisen.",
+            Locale::Es => "ADVERTENCIA: ¡La identificación del host remoto ha cambiado! Esto podría indicar un ataque de intermediario.",
+            Locale::Fr => "ATTENTION : l'identification de l'hôte distant a changé ! Cela peut indiquer une attaque de l'homme du milieu.",
+            Locale::It => "ATTENZIONE: l'identificazione dell'host remoto è cambiata! Potrebbe indicare un attacco man-in-the-middle.",
+            Locale::Pl => "OSTRZEŻENIE: Identyfikacja zdalnego hosta uległa zmianie! Może to oznaczać atak typu man-in-the-middle.",
+            Locale::Pt => "AVISO: A identificação do host remoto mudou! Isso pode indicar um ataque man-in-the-middle.",
+            Locale::Zh => "警告：远程主机标识已发生变更！这可能意味着存在中间人攻击。",
+            Locale::Ja => "警告：リモートホストの識別情報が変更されました！中間者攻撃の可能性があります。",
+        }
+    }
+
+    pub fn host_key_trust_and_connect(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Trust & Connect",
+            Locale::Cs => "Důvěřovat a připojit",
+            Locale::De => "Vertrauen & Verbinden",
+            Locale::Es => "Confiar y conectar",
+            Locale::Fr => "Faire confiance et connecter",
+            Locale::It => "Fidati e connetti",
+            Locale::Pl => "Zaufaj i połącz",
+            Locale::Pt => "Confiar e conectar",
+            Locale::Zh => "信任并连接",
+            Locale::Ja => "信頼して接続",
+        }
+    }
+
+    pub fn fingerprint(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Fingerprint",
+            Locale::Cs => "Otisk (fingerprint)",
+            Locale::De => "Fingerabdruck",
+            Locale::Es => "Huella digital",
+            Locale::Fr => "Empreinte",
+            Locale::It => "Impronta digitale",
+            Locale::Pl => "Odcisk klucza",
+            Locale::Pt => "Impressão digital",
+            Locale::Zh => "指纹",
+            Locale::Ja => "フィンガープリント",
+        }
+    }
+
+    // --- v0.5.0: Cloud (S3 / WebDAV) ---
+    pub fn s3_region(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Region",
+            Locale::Cs => "Oblast (Region)",
+            Locale::De => "Region",
+            Locale::Es => "Región",
+            Locale::Fr => "Région",
+            Locale::It => "Regione",
+            Locale::Pl => "Region",
+            Locale::Pt => "Região",
+            Locale::Zh => "区域",
+            Locale::Ja => "リージョン",
+        }
+    }
+
+    pub fn s3_bucket(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Bucket",
+            Locale::Cs => "Bucket",
+            Locale::De => "Bucket",
+            Locale::Es => "Bucket",
+            Locale::Fr => "Bucket",
+            Locale::It => "Bucket",
+            Locale::Pl => "Bucket",
+            Locale::Pt => "Bucket",
+            Locale::Zh => "存储桶",
+            Locale::Ja => "バケット",
+        }
+    }
+
+    pub fn s3_path_style(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Use Path-Style Addressing",
+            Locale::Cs => "Použít adresování ve stylu cesty (Path-Style)",
+            Locale::De => "Path-Style-Adressierung verwenden",
+            Locale::Es => "Usar direccionamiento de estilo de ruta",
+            Locale::Fr => "Utiliser l'adressage de style chemin",
+            Locale::It => "Usa indirizzamento path-style",
+            Locale::Pl => "Użyj adresowania typu path-style",
+            Locale::Pt => "Usar endereçamento path-style",
+            Locale::Zh => "使用路径风格寻址 (Path-Style)",
+            Locale::Ja => "パススタイルアドレスを使用する",
+        }
+    }
+
+    // --- v0.5.0: Transfers & Settings ---
+    pub fn bandwidth_limit(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Bandwidth Limit",
+            Locale::Cs => "Limit přenosové rychlosti",
+            Locale::De => "Bandbreitenlimit",
+            Locale::Es => "Límite de ancho de banda",
+            Locale::Fr => "Limite de bande passante",
+            Locale::It => "Limite di banda",
+            Locale::Pl => "Limit przepustowości",
+            Locale::Pt => "Limite de largura de banda",
+            Locale::Zh => "带宽限制",
+            Locale::Ja => "帯域幅制限",
+        }
+    }
+
+    pub fn unlimited(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Unlimited",
+            Locale::Cs => "Neomezeno",
+            Locale::De => "Unbegrenzt",
+            Locale::Es => "Ilimitado",
+            Locale::Fr => "Illimité",
+            Locale::It => "Illimitato",
+            Locale::Pl => "Bez limitu",
+            Locale::Pt => "Ilimitado",
+            Locale::Zh => "无限制",
+            Locale::Ja => "無制限",
+        }
+    }
+
+    pub fn notifications_label(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Notifications",
+            Locale::Cs => "Oznámení",
+            Locale::De => "Benachrichtigungen",
+            Locale::Es => "Notificaciones",
+            Locale::Fr => "Notifications",
+            Locale::It => "Notifiche",
+            Locale::Pl => "Powiadomienia",
+            Locale::Pt => "Notificações",
+            Locale::Zh => "通知",
+            Locale::Ja => "通知",
+        }
+    }
+
+    pub fn touch_id_lock_label(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Lock with Touch ID",
+            Locale::Cs => "Zamknout pomocí Touch ID",
+            Locale::De => "Mit Touch ID sperren",
+            Locale::Es => "Bloquear con Touch ID",
+            Locale::Fr => "Verrouiller avec Touch ID",
+            Locale::It => "Blocca con Touch ID",
+            Locale::Pl => "Blokuj za pomocą Touch ID",
+            Locale::Pt => "Bloquear com Touch ID",
+            Locale::Zh => "使用 Touch ID 锁定",
+            Locale::Ja => "Touch ID でロック",
+        }
+    }
+
+    pub fn encrypted_backup(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Encrypted Backup",
+            Locale::Cs => "Šifrovaná záloha",
+            Locale::De => "Verschlüsseltes Backup",
+            Locale::Es => "Copia de seguridad cifrada",
+            Locale::Fr => "Sauvegarde chiffrée",
+            Locale::It => "Backup crittografato",
+            Locale::Pl => "Zaszyfrowana kopia zapasowa",
+            Locale::Pt => "Backup criptografado",
+            Locale::Zh => "加密备份",
+            Locale::Ja => "暗号化バックアップ",
+        }
+    }
+
+    pub fn export_backup(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Export Backup",
+            Locale::Cs => "Exportovat zálohu",
+            Locale::De => "Backup exportieren",
+            Locale::Es => "Exportar copia de seguridad",
+            Locale::Fr => "Exporter la sauvegarde",
+            Locale::It => "Esporta backup",
+            Locale::Pl => "Eksportuj kopię zapasową",
+            Locale::Pt => "Exportar backup",
+            Locale::Zh => "导出备份",
+            Locale::Ja => "バックアップをエクスポート",
+        }
+    }
+
+    pub fn import_backup(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Import Backup",
+            Locale::Cs => "Importovat zálohu",
+            Locale::De => "Backup importieren",
+            Locale::Es => "Importar copia de seguridad",
+            Locale::Fr => "Importer la sauvegarde",
+            Locale::It => "Importa backup",
+            Locale::Pl => "Importuj kopię zapasową",
+            Locale::Pt => "Importar backup",
+            Locale::Zh => "导入备份",
+            Locale::Ja => "バックアップをインポート",
+        }
+    }
+
+    pub fn backup_password(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Backup Password",
+            Locale::Cs => "Heslo zálohy",
+            Locale::De => "Backup-Passwort",
+            Locale::Es => "Contraseña de respaldo",
+            Locale::Fr => "Mot de passe de sauvegarde",
+            Locale::It => "Password di backup",
+            Locale::Pl => "Hasło kopii zapasowej",
+            Locale::Pt => "Senha do backup",
+            Locale::Zh => "备份密码",
+            Locale::Ja => "バックアップパスワード",
+        }
+    }
+
+    pub fn include_passwords(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Include Passwords",
+            Locale::Cs => "Zahrnout hesla",
+            Locale::De => "Passwörter einschließen",
+            Locale::Es => "Incluir contraseñas",
+            Locale::Fr => "Inclure les mots de passe",
+            Locale::It => "Includi password",
+            Locale::Pl => "Dołącz hasła",
+            Locale::Pt => "Incluir senhas",
+            Locale::Zh => "包含密码",
+            Locale::Ja => "パスワードを含める",
+        }
+    }
+
+    pub fn unlock_with_touch_id(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Unlock with Touch ID",
+            Locale::Cs => "Odemknout pomocí Touch ID",
+            Locale::De => "Mit Touch ID entsperren",
+            Locale::Es => "Desbloquear con Touch ID",
+            Locale::Fr => "Déverrouiller avec Touch ID",
+            Locale::It => "Sblocca con Touch ID",
+            Locale::Pl => "Odblokuj za pomocą Touch ID",
+            Locale::Pt => "Desbloquear com Touch ID",
+            Locale::Zh => "使用 Touch ID 解锁",
+            Locale::Ja => "Touch ID でロック解除",
+        }
+    }
+
+    // --- v0.5.0: Self-Update ---
+    pub fn download_and_install(&self) -> &'static str {
+        match self.locale {
+            Locale::En => "Download & Install",
+            Locale::Cs => "Stáhnout a nainstalovat",
+            Locale::De => "Herunterladen & Installieren",
+            Locale::Es => "Descargar e instalar",
+            Locale::Fr => "Télécharger et installer",
+            Locale::It => "Scarica e installa",
+            Locale::Pl => "Pobierz i zainstaluj",
+            Locale::Pt => "Baixar e instalar",
+            Locale::Zh => "下载并安装",
+            Locale::Ja => "ダウンロードしてインストール",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4498,6 +5151,64 @@ mod tests {
             assert!(!t.export_opt_settings().is_empty());
             assert!(!t.export_opt_favorites().is_empty());
             assert!(!t.export_description().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_v050_i18n() {
+        for &loc in Locale::ALL {
+            let t = I18n::new(loc);
+            // Tabs
+            assert!(!t.new_tab().is_empty());
+            assert!(!t.close_tab().is_empty());
+            // File Preview / Quick Look
+            assert!(!t.preview_title().is_empty());
+            assert!(!t.quick_look().is_empty());
+            assert!(!t.preview_truncated().is_empty());
+            assert!(!t.preview_loading().is_empty());
+            assert!(!t.preview_binary_hint().is_empty());
+            // Terminal & Live Tail
+            assert!(!t.open_in_terminal().is_empty());
+            assert!(!t.live_tail().is_empty());
+            assert!(!t.tail_pause().is_empty());
+            assert!(!t.tail_resume().is_empty());
+            assert!(!t.tail_stop().is_empty());
+            assert!(!t.tail_empty().is_empty());
+            assert!(!t.tail_follow_file().is_empty());
+            // Symlinks
+            assert!(!t.create_symlink().is_empty());
+            assert!(!t.symlink_target().is_empty());
+            assert!(!t.symlink_name().is_empty());
+            assert!(!t.follow_symlinks().is_empty());
+            // SSH / Security
+            assert!(!t.proxy_jump().is_empty());
+            assert!(!t.ssh_key_file().is_empty());
+            assert!(!t.browse_key().is_empty());
+            assert!(!t.ssh_agent_keys().is_empty());
+            assert!(!t.key_perm_warning().is_empty());
+            assert!(!t.fix_permissions().is_empty());
+            assert!(!t.host_key_title().is_empty());
+            assert!(!t.host_key_unknown_desc().is_empty());
+            assert!(!t.host_key_changed_warning().is_empty());
+            assert!(!t.host_key_trust_and_connect().is_empty());
+            assert!(!t.fingerprint().is_empty());
+            // Cloud (S3 / WebDAV)
+            assert!(!t.s3_region().is_empty());
+            assert!(!t.s3_bucket().is_empty());
+            assert!(!t.s3_path_style().is_empty());
+            // Transfers & Settings
+            assert!(!t.bandwidth_limit().is_empty());
+            assert!(!t.unlimited().is_empty());
+            assert!(!t.notifications_label().is_empty());
+            assert!(!t.touch_id_lock_label().is_empty());
+            assert!(!t.encrypted_backup().is_empty());
+            assert!(!t.export_backup().is_empty());
+            assert!(!t.import_backup().is_empty());
+            assert!(!t.backup_password().is_empty());
+            assert!(!t.include_passwords().is_empty());
+            assert!(!t.unlock_with_touch_id().is_empty());
+            // Self-Update
+            assert!(!t.download_and_install().is_empty());
         }
     }
 }
