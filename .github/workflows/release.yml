@@ -26,20 +26,17 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
       - name: Run Tests
-        run: cargo test --release
+        run: cargo test
 
-      - name: Build and Package Ruster.app (Universal Binary)
+      - name: Build and Package Ruster.app (Apple Silicon)
         run: |
           chmod +x ./bundle.sh
-          ./bundle.sh --universal
-          lipo -info target/release/Ruster.app/Contents/MacOS/ruster
+          ./bundle.sh
 
       - name: Prepare Release Assets & Checksum
         id: assets
