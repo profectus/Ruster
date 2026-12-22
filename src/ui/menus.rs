@@ -410,119 +410,84 @@ impl RusterView {
             .flex_col()
             .gap_0p5()
             .text_xs()
-            .child(self.render_ctx_item("ctx-open", t.act_open(), cx, |this, cx| {
-                this.context_menu = None;
-                this.open_selected_item(cx);
-                cx.notify();
-            }))
-            .when(!is_dir, |el| {
-                el.child(self.render_ctx_item("ctx-quick-look", t.quick_look(), cx, |this, cx| {
-                    this.context_menu = None;
-                    this.open_selected_file_preview(cx);
-                }))
-                .when(is_remote_ssh, |el| {
-                    el.child(self.render_ctx_item("ctx-live-tail", t.tail_follow_file(), cx, |this, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .on_mouse_down(MouseButton::Right, cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .when(menu.on_empty_space, |el| {
+                el.child(self.render_ctx_item(
+                    "ctx-empty-mkdir",
+                    t.act_new_folder(),
+                    cx,
+                    |this, cx| {
                         this.context_menu = None;
-                        this.start_live_tail_for_selected_remote(cx);
-                    }))
-                })
-                .child(self.render_ctx_item("ctx-edit-in-editor", t.act_edit_in_editor(), cx, |this, cx| {
-                    this.context_menu = None;
-                    this.open_selected_item(cx);
-                    cx.notify();
-                }))
-                .child(self.render_ctx_item("ctx-open-with", t.act_open_in_app(), cx, |this, cx| {
-                    this.context_menu = None;
-                    this.open_selected_item_with_app(cx);
-                    cx.notify();
-                }))
-            })
-            .child(self.render_ctx_item("ctx-copy", t.act_copy(), cx, |this, cx| {
-                this.context_menu = None;
-                this.copy_selected_item(false, cx);
-                cx.notify();
-            }))
-            .child(self.render_ctx_item("ctx-move", t.act_move(), cx, |this, cx| {
-                this.context_menu = None;
-                this.copy_selected_item(true, cx);
-                cx.notify();
-            }))
-            .child(div().h(px(1.0)).my_0p5().bg(theme.border()))
-            .child(self.render_ctx_item(
-                "ctx-mkdir",
-                t.act_new_folder(),
-                cx,
-                |this, cx| {
-                    this.context_menu = None;
-                    this.open_new_folder_modal();
-                    cx.notify();
-                },
-            ))
-            .child(self.render_ctx_item(
-                "ctx-symlink",
-                t.create_symlink(),
-                cx,
-                |this, cx| {
-                    this.context_menu = None;
-                    this.open_create_symlink_modal(cx);
-                    cx.notify();
-                },
-            ))
-            .child(self.render_ctx_item("ctx-rename", t.act_rename(), cx, |this, cx| {
-                this.context_menu = None;
-                this.open_rename_modal();
-                cx.notify();
-            }))
-            .child(self.render_ctx_item("ctx-multirename", t.menu_multirename(), cx, |this, cx| {
-                this.context_menu = None;
-                this.open_multirename_modal();
-                cx.notify();
-            }))
-            .child(self.render_ctx_item(
-                "ctx-chmod",
-                t.act_permissions(),
-                cx,
-                |this, cx| {
-                    this.context_menu = None;
-                    this.open_chmod_modal();
-                    cx.notify();
-                },
-            ))
-            .child(self.render_ctx_item("ctx-delete", t.act_delete(), cx, |this, cx| {
-                this.context_menu = None;
-                this.open_delete_modal();
-                cx.notify();
-            }))
-            .child(div().h(px(1.0)).my_0p5().bg(theme.border()))
-            .child(self.render_ctx_item("ctx-compress", t.act_compress(), cx, |this, cx| {
-                this.context_menu = None;
-                this.open_compress_modal();
-                cx.notify();
-            }))
-            .when(is_archive, |el| {
-                el.child(self.render_ctx_item("ctx-extract", t.act_extract(), cx, |this, cx| {
-                    this.context_menu = None;
-                    this.open_extract_modal();
-                    cx.notify();
-                }))
-            })
-            .when(is_local, |el| {
-                el.child(div().h(px(1.0)).my_0p5().bg(theme.border()))
-                    .child(
-                        self.render_ctx_item(
-                            "ctx-finder",
+                        this.open_new_folder_modal();
+                        cx.notify();
+                    },
+                ))
+                .child(self.render_ctx_item(
+                    "ctx-empty-symlink",
+                    t.create_symlink(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.open_create_symlink_modal_empty();
+                        cx.notify();
+                    },
+                ))
+                .child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                .child(self.render_ctx_item(
+                    "ctx-empty-select-all",
+                    t.act_select_all(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.select_all_in_active_pane();
+                        cx.notify();
+                    },
+                ))
+                .child(self.render_ctx_item(
+                    "ctx-empty-refresh",
+                    t.menu_refresh(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.refresh_active_pane();
+                        cx.notify();
+                    },
+                ))
+                .child(self.render_ctx_item(
+                    "ctx-empty-find",
+                    t.menu_find_files(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.open_find_files_modal();
+                        cx.notify();
+                    },
+                ))
+                .child(self.render_ctx_item(
+                    "ctx-empty-goto",
+                    t.menu_go_to_folder(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.open_go_to_folder_modal();
+                        cx.notify();
+                    },
+                ))
+                .when(is_local, |el| {
+                    el.child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                        .child(self.render_ctx_item(
+                            "ctx-empty-finder",
                             t.act_reveal_in_finder(),
                             cx,
                             |this, cx| {
                                 this.context_menu = None;
-                                this.reveal_selected_in_finder(cx);
+                                this.reveal_current_pane_in_finder(cx);
                                 cx.notify();
                             },
-                        ),
-                    )
-                    .child(
-                        self.render_ctx_item(
-                            "ctx-terminal",
+                        ))
+                        .child(self.render_ctx_item(
+                            "ctx-empty-terminal",
                             t.act_open_in_terminal(),
                             cx,
                             |this, cx| {
@@ -530,26 +495,22 @@ impl RusterView {
                                 this.open_current_pane_in_terminal(cx);
                                 cx.notify();
                             },
-                        ),
-                    )
-                    .child(
-                        self.render_ctx_item(
-                            "ctx-disk-usage",
+                        ))
+                        .child(self.render_ctx_item(
+                            "ctx-empty-disk-usage",
                             t.menu_disk_usage(),
                             cx,
                             |this, cx| {
                                 this.context_menu = None;
-                                this.open_disk_usage_modal(cx);
+                                this.open_disk_usage_modal_for_current_dir(cx);
                                 cx.notify();
                             },
-                        ),
-                    )
-            })
-            .when(!is_local, |el| {
-                el.child(div().h(px(1.0)).my_0p5().bg(theme.border()))
-                    .child(
-                        self.render_ctx_item(
-                            "ctx-remote-terminal",
+                        ))
+                })
+                .when(!is_local, |el| {
+                    el.child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                        .child(self.render_ctx_item(
+                            "ctx-empty-remote-terminal",
                             t.open_in_terminal(),
                             cx,
                             |this, cx| {
@@ -557,8 +518,160 @@ impl RusterView {
                                 this.open_current_pane_in_terminal(cx);
                                 cx.notify();
                             },
-                        ),
-                    )
+                        ))
+                })
+            })
+            .when(!menu.on_empty_space, |el| {
+                el.child(self.render_ctx_item("ctx-open", t.act_open(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.open_selected_item(cx);
+                    cx.notify();
+                }))
+                .when(!is_dir, |el| {
+                    el.child(self.render_ctx_item("ctx-quick-look", t.quick_look(), cx, |this, cx| {
+                        this.context_menu = None;
+                        this.open_selected_file_preview(cx);
+                    }))
+                    .when(is_remote_ssh, |el| {
+                        el.child(self.render_ctx_item("ctx-live-tail", t.tail_follow_file(), cx, |this, cx| {
+                            this.context_menu = None;
+                            this.start_live_tail_for_selected_remote(cx);
+                        }))
+                    })
+                    .child(self.render_ctx_item("ctx-edit-in-editor", t.act_edit_in_editor(), cx, |this, cx| {
+                        this.context_menu = None;
+                        this.open_selected_item(cx);
+                        cx.notify();
+                    }))
+                    .child(self.render_ctx_item("ctx-open-with", t.act_open_in_app(), cx, |this, cx| {
+                        this.context_menu = None;
+                        this.open_selected_item_with_app(cx);
+                        cx.notify();
+                    }))
+                })
+                .child(self.render_ctx_item("ctx-copy", t.act_copy(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.copy_selected_item(false, cx);
+                    cx.notify();
+                }))
+                .child(self.render_ctx_item("ctx-move", t.act_move(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.copy_selected_item(true, cx);
+                    cx.notify();
+                }))
+                .child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                .child(self.render_ctx_item(
+                    "ctx-mkdir",
+                    t.act_new_folder(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.open_new_folder_modal();
+                        cx.notify();
+                    },
+                ))
+                .child(self.render_ctx_item(
+                    "ctx-symlink",
+                    t.create_symlink(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.open_create_symlink_modal(cx);
+                        cx.notify();
+                    },
+                ))
+                .child(self.render_ctx_item("ctx-rename", t.act_rename(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.open_rename_modal();
+                    cx.notify();
+                }))
+                .child(self.render_ctx_item("ctx-multirename", t.menu_multirename(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.open_multirename_modal();
+                    cx.notify();
+                }))
+                .child(self.render_ctx_item(
+                    "ctx-chmod",
+                    t.act_permissions(),
+                    cx,
+                    |this, cx| {
+                        this.context_menu = None;
+                        this.open_chmod_modal();
+                        cx.notify();
+                    },
+                ))
+                .child(self.render_ctx_item("ctx-delete", t.act_delete(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.open_delete_modal();
+                    cx.notify();
+                }))
+                .child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                .child(self.render_ctx_item("ctx-compress", t.act_compress(), cx, |this, cx| {
+                    this.context_menu = None;
+                    this.open_compress_modal();
+                    cx.notify();
+                }))
+                .when(is_archive, |el| {
+                    el.child(self.render_ctx_item("ctx-extract", t.act_extract(), cx, |this, cx| {
+                        this.context_menu = None;
+                        this.open_extract_modal();
+                        cx.notify();
+                    }))
+                })
+                .when(is_local, |el| {
+                    el.child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                        .child(
+                            self.render_ctx_item(
+                                "ctx-finder",
+                                t.act_reveal_in_finder(),
+                                cx,
+                                |this, cx| {
+                                    this.context_menu = None;
+                                    this.reveal_selected_in_finder(cx);
+                                    cx.notify();
+                                },
+                            ),
+                        )
+                        .child(
+                            self.render_ctx_item(
+                                "ctx-terminal",
+                                t.act_open_in_terminal(),
+                                cx,
+                                |this, cx| {
+                                    this.context_menu = None;
+                                    this.open_current_pane_in_terminal(cx);
+                                    cx.notify();
+                                },
+                            ),
+                        )
+                        .child(
+                            self.render_ctx_item(
+                                "ctx-disk-usage",
+                                t.menu_disk_usage(),
+                                cx,
+                                |this, cx| {
+                                    this.context_menu = None;
+                                    this.open_disk_usage_modal(cx);
+                                    cx.notify();
+                                },
+                            ),
+                        )
+                })
+                .when(!is_local, |el| {
+                    el.child(div().h(px(1.0)).my_0p5().bg(theme.border()))
+                        .child(
+                            self.render_ctx_item(
+                                "ctx-remote-terminal",
+                                t.open_in_terminal(),
+                                cx,
+                                |this, cx| {
+                                    this.context_menu = None;
+                                    this.open_current_pane_in_terminal(cx);
+                                    cx.notify();
+                                },
+                            ),
+                        )
+                })
             })
     }
 

@@ -923,6 +923,24 @@ impl RusterView {
         self.start_disk_usage_scan(cx);
     }
 
+    pub(crate) fn open_disk_usage_modal_for_current_dir(&mut self, cx: &mut Context<Self>) {
+        let initial_dir = match self.active_pane {
+            ActivePane::Local => self.local_dir.clone(),
+            ActivePane::Remote => {
+                if self.sessions.is_empty() {
+                    self.right_dir.clone()
+                } else {
+                    self.local_dir.clone()
+                }
+            }
+        };
+
+        self.disk_usage_root = initial_dir;
+        self.disk_usage_tab = crate::disk_usage::DiskUsageTab::Tree;
+        self.active_modal = ActiveModal::DiskUsage;
+        self.start_disk_usage_scan(cx);
+    }
+
     pub(crate) fn start_disk_usage_scan(&mut self, cx: &mut Context<Self>) {
         self.stop_disk_usage_scan();
         self.disk_usage_scanning = true;

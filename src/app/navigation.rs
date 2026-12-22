@@ -789,13 +789,34 @@ impl RusterView {
         if let Some(entry) = entry {
             cx.reveal_path(std::path::Path::new(&entry.path));
         } else {
-            let dir = match self.active_pane {
-                ActivePane::Local => Some(&self.local_dir),
-                ActivePane::Remote if self.sessions.is_empty() => Some(&self.right_dir),
-                _ => None,
-            };
-            if let Some(dir) = dir {
-                cx.reveal_path(dir);
+            self.reveal_current_pane_in_finder(cx);
+        }
+    }
+
+    pub(crate) fn reveal_current_pane_in_finder(&self, cx: &mut Context<Self>) {
+        let dir = match self.active_pane {
+            ActivePane::Local => Some(&self.local_dir),
+            ActivePane::Remote if self.sessions.is_empty() => Some(&self.right_dir),
+            _ => None,
+        };
+        if let Some(dir) = dir {
+            cx.reveal_path(dir);
+        }
+    }
+
+    pub(crate) fn refresh_active_pane(&mut self) {
+        match self.active_pane {
+            ActivePane::Local => self.reload_local(),
+            ActivePane::Remote => {
+                if self.sessions.is_empty() {
+                    self.reload_right();
+                } else if let Some(cur) = self
+                    .sessions
+                    .get(self.active_session_idx)
+                    .map(|s| s.current_path.clone())
+                {
+                    self.navigate_remote(cur);
+                }
             }
         }
     }

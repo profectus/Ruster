@@ -40,6 +40,7 @@ use crate::{
 pub struct ContextMenuState {
     pub pane: ActivePane,
     pub position: Point<gpui::Pixels>,
+    pub on_empty_space: bool,
 }
 
 #[derive(Clone, Debug)]

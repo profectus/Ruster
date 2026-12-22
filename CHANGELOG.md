@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-22
+
+### Added
+- **Empty-Space Context Menu in File Panes**:
+  - Enabled right-clicking anywhere in the empty area of the left local, right local, and remote file panes to open a directory-level context menu (New Folder, Create Symlink, Select All, Refresh, Find Files, Go to Folder, Reveal in Finder, Open in Terminal, Disk Usage).
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

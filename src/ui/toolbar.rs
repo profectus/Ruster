@@ -360,6 +360,18 @@ impl RusterView {
         self.active_modal = ActiveModal::CreateSymlink;
     }
 
+    pub(crate) fn open_create_symlink_modal_empty(&mut self) {
+        let is_remote = self.active_pane == ActivePane::Remote && !self.sessions.is_empty();
+        self.symlink_state = Some(CreateSymlinkState {
+            target_input: String::new(),
+            link_name_input: String::new(),
+            active_field: 0,
+            is_remote,
+            error: None,
+        });
+        self.active_modal = ActiveModal::CreateSymlink;
+    }
+
     pub fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.i18n();
         let theme = self.theme();

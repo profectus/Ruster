@@ -800,6 +800,26 @@ impl RusterView {
                                             cx.notify();
                                         }),
                                     )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                            if this.active_modal != ActiveModal::None { return; }
+                                            cx.stop_propagation();
+                                            this.active_pane = ActivePane::Local;
+                                            this.session_dropdown_open = false;
+                                            this.favorites_menu_pane = None;
+                                            for e in &mut this.local_entries {
+                                                e.selected = false;
+                                                e.space_marked = false;
+                                            }
+                                            this.context_menu = Some(ContextMenuState {
+                                                pane: ActivePane::Local,
+                                                position: event.position,
+                                                on_empty_space: true,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_drop(cx.listener(|this, item: &DraggedFileItem, _, cx| {
                                         if item.source_pane != ActivePane::Local {
                                             this.copy_items(item.entries.clone(), item.source_pane, false, cx);
@@ -1310,6 +1330,26 @@ impl RusterView {
                                             cx.notify();
                                         }),
                                     )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                            if this.active_modal != ActiveModal::None { return; }
+                                            cx.stop_propagation();
+                                            this.active_pane = ActivePane::Remote;
+                                            this.session_dropdown_open = false;
+                                            this.favorites_menu_pane = None;
+                                            for e in &mut this.right_entries {
+                                                e.selected = false;
+                                                e.space_marked = false;
+                                            }
+                                            this.context_menu = Some(ContextMenuState {
+                                                pane: ActivePane::Remote,
+                                                position: event.position,
+                                                on_empty_space: true,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
                                     .on_drop(cx.listener(|this, item: &DraggedFileItem, _, cx| {
                                         if item.source_pane != ActivePane::Remote {
                                             this.copy_items(item.entries.clone(), item.source_pane, false, cx);
@@ -1744,6 +1784,28 @@ impl RusterView {
                                                     e.space_marked = false;
                                                 }
                                             }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                            if this.active_modal != ActiveModal::None { return; }
+                                            cx.stop_propagation();
+                                            this.active_pane = ActivePane::Remote;
+                                            this.session_dropdown_open = false;
+                                            this.favorites_menu_pane = None;
+                                            if let Some(s) = this.sessions.get_mut(this.active_session_idx) {
+                                                for e in &mut s.entries {
+                                                    e.selected = false;
+                                                    e.space_marked = false;
+                                                }
+                                            }
+                                            this.context_menu = Some(ContextMenuState {
+                                                pane: ActivePane::Remote,
+                                                position: event.position,
+                                                on_empty_space: true,
+                                            });
                                             cx.notify();
                                         }),
                                     )
@@ -2201,6 +2263,7 @@ impl RusterView {
                             Some(ContextMenuState {
                                 pane: ActivePane::Local,
                                 position: event.position,
+                                on_empty_space: false,
                             });
                         cx.notify();
                     },
@@ -2513,6 +2576,7 @@ impl RusterView {
                             Some(ContextMenuState {
                                 pane: ActivePane::Remote,
                                 position: event.position,
+                                on_empty_space: false,
                             });
                         cx.notify();
                     },
@@ -2846,6 +2910,7 @@ impl RusterView {
                             Some(ContextMenuState {
                                 pane: ActivePane::Remote,
                                 position: event.position,
+                                on_empty_space: false,
                             });
                         cx.notify();
                     },
